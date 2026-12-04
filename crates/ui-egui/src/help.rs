@@ -203,8 +203,11 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context, anchor: egui::Pos2) {
         }
         if let Some(p) = pick {
             run(app, ctx, p);
-        } else if ctx.input(|i| i.pointer.any_pressed() || i.key_pressed(egui::Key::Escape)) && !resp.response.contains_pointer() {
-            // Pressed elsewhere (the ? button toggles it itself).
+        } else if ctx.input(|input| {
+            input.key_pressed(egui::Key::Escape)
+                || (input.pointer.any_pressed() && input.pointer.interact_pos().is_some_and(|pos| !resp.response.rect.contains(pos)))
+        }) {
+            // Child rows receive the pointer press. Keep the menu until the release selects the row.
             if !ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("sc_help_opened")).unwrap_or(false)) {
                 app.help.menu = false;
             }
@@ -311,6 +314,24 @@ fn about(app: &mut SolveApp, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_documentation_opens_when_the_pointer_is_released() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.account_design = Some(Box::new(|_| Ok(())));
+        h.frames(3);
+        h.step(&serde_json::json!({"click":{"handle":"appbar:help"}})).unwrap();
+        h.frames(2);
+        let [x, y] = h.widget("Documentation").expect("visible Documentation row");
+        let pos = egui::pos2(x as f32, y as f32);
+        let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        h.frame_with(vec![egui::Event::PointerMoved(pos)]);
+        h.frame_with(vec![press(true)]);
+        assert!(h.app.help.menu, "pressing a Help row must keep it available for release");
+        h.frame_with(vec![press(false)]);
+        h.frames(2);
+        assert!(h.app.help.guide, "the documentation row opens the local guide");
+    }
 
     #[test]
     fn workspace_help_opens_the_guide_and_omits_project_actions() {
