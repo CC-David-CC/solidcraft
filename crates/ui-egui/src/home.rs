@@ -802,7 +802,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
     let interactive = !app.file_picker_busy() && !app.file_load_holds() && !file_menu_open;
     // Help windows draw before Home; remember their prior visibility so one Escape closes only the window.
     let had_help_window = ui.ctx().memory(|memory| {
-        ["sc_about", "sc_crash_reports"]
+        ["sc_about", "sc_crash_reports", "sc_workspace_guide"]
             .iter()
             .any(|id| memory.areas().visible_last_frame(&egui::LayerId::new(egui::Order::Middle, egui::Id::unique(id))))
     });
@@ -811,6 +811,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
         && !had_help_window
         && !app.prefs_window.shell.open
         && !app.help.about
+        && !app.help.guide
         && !app.crashes.open
         && !app.help.menu
         && !egui::Popup::is_any_open(ui.ctx())
@@ -827,6 +828,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
         && !had_help_window
         && !app.prefs_window.shell.open
         && !app.help.about
+        && !app.help.guide
         && !app.crashes.open
         && !egui::Popup::is_any_open(ui.ctx())
         && app.issue_report.draft.is_none()
@@ -943,7 +945,9 @@ fn rail(app: &SolveApp) -> Vec<start_page::RailItem<'_, FileAction>> {
             chosen,
         }));
     }
-    // Support and community links, always listed; the status bar's buttons are optional.
+    if app.account_design.is_some() {
+        return rail;
+    }
     rail.push(start_page::RailItem::Separator);
     for link in crate::links::LINKS {
         rail.push(start_page::RailItem::Entry(start_page::RailEntry {

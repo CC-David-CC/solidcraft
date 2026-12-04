@@ -277,7 +277,9 @@ pub fn app_bar(app: &mut SolveApp, ui: &mut egui::Ui) {
                 settings: app_bar::BarButton { id: "settings", icon: "settings", tip: &prefs_tip, enabled: true, narrow: false, wide_only: false },
                 report: app_bar::Report {
                     label: solidcraft_ui_text::tr("ui.report_a_bug"),
-                    tip: if crate::issue_report::ticket::enabled(app) {
+                    tip: if app.account_design.is_some() {
+                        solidcraft_ui_text::tr_label("Copy report")
+                    } else if crate::issue_report::ticket::enabled(app) {
                         solidcraft_ui_text::tr("report.pill_tip")
                     } else {
                         solidcraft_ui_text::tr_label("Report a bug — review a screenshot and open a GitHub draft")
@@ -288,7 +290,8 @@ pub fn app_bar(app: &mut SolveApp, ui: &mut egui::Ui) {
                 search: search_in_header(app) && design_shown(app),
                 search_shortcut: palette_shortcut.as_deref(),
                 assistant: crate::agent_chat::app_bar_button_shown(app),
-                version: (app.header.version == VersionPlace::Header).then_some(app_bar::Version { text: &version, url: &url }),
+                version: (app.account_design.is_none() && app.header.version == VersionPlace::Header)
+                    .then_some(app_bar::Version { text: &version, url: &url }),
                 handles: APP_BAR_HANDLES,
             };
             let measure =

@@ -22,6 +22,7 @@ use solidcraft_engine::licences::{LICENSE_APACHE, LICENSE_MIT, NOTICE, THIRD_PAR
 pub struct HelpState {
     pub menu: bool,
     pub about: bool,
+    pub guide: bool,
     /// The result of Connect AI assistants, one line per client, while its window is open.
     pub connect: Option<Vec<String>>,
     /// The GPU the window renders with (set by the host).
@@ -57,6 +58,9 @@ fn policy_line(app: &SolveApp) -> String {
 /// Whether a Help menu item can run now: behind an open bug report, the items that open a
 /// window would cover it (#7188). Report an Issue… shows the report.
 pub fn available(app: &SolveApp, item: &str) -> bool {
+    if app.account_design.is_some() && (crate::links::by_id(item).is_some() || matches!(item, "updates" | "version")) {
+        return false;
+    }
     app.issue_report.draft.is_none() || !matches!(item, "about" | "shortcuts" | "messages" | "crashes" | "connect" | "updates")
 }
 
@@ -68,6 +72,7 @@ pub fn run(app: &mut SolveApp, ctx: &egui::Context, item: &str) {
         return;
     }
     match item {
+        "docs" if app.account_design.is_some() => app.help.guide = true,
         "docs" => ctx.open_url(egui::OpenUrl::new_tab(DOCS_URL)),
         "about" => app.help.about = true,
         "version" => {
@@ -166,25 +171,27 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context, anchor: egui::Pos2) {
                     ]
                     .into_iter()
                     .filter(|(id, ..)| *id != "install_cli" || cfg!(target_os = "macos"))
+                    .filter(|(id, ..)| *id != "updates" || app.account_design.is_none())
                     {
                         let item = crate::ui_kit::Item::action(id, label, icon).on_if(available(app, id));
                         if crate::ui_kit::menu::list_row(ui, &item).is_some() {
                             pick = Some(id);
                         }
                         // A layout without the version in the application bar lists it here.
-                        if id == "about" && app.header.version == crate::toolbar::VersionPlace::HelpMenu {
+                        if id == "about" && app.account_design.is_none() && app.header.version == crate::toolbar::VersionPlace::HelpMenu {
                             let label = solidcraft_ui_text::format("help.version", &[("version", crate::update::current_version())]);
                             if crate::ui_kit::menu::list_row(ui, &crate::ui_kit::Item::action("version", &label, "update")).is_some() {
                                 pick = Some("version");
                             }
                         }
                     }
-                    // Support and community: always here, whether or not the status bar shows their buttons.
-                    crate::ui_kit::Menu::separator(ui);
-                    for link in crate::links::LINKS {
-                        let item = crate::ui_kit::Item::action(link.id, solidcraft_ui_text::tr(link.menu), link.icon);
-                        if crate::ui_kit::menu::list_row(ui, &item).is_some() {
-                            pick = Some(link.id);
+                    if app.account_design.is_none() {
+                        crate::ui_kit::Menu::separator(ui);
+                        for link in crate::links::LINKS {
+                            let item = crate::ui_kit::Item::action(link.id, solidcraft_ui_text::tr(link.menu), link.icon);
+                            if crate::ui_kit::menu::list_row(ui, &item).is_some() {
+                                pick = Some(link.id);
+                            }
                         }
                     }
 
@@ -204,10 +211,33 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context, anchor: egui::Pos2) {
         }
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique("sc_help_opened"), false));
     }
+    workspace_guide(app, ctx);
     about(app, ctx);
     connect(app, ctx);
     crate::crash_ui::show(app, ctx);
     crate::messages::show(app, ctx);
+}
+
+fn workspace_guide(app: &mut SolveApp, ctx: &egui::Context) {
+    if !app.help.guide {
+        return;
+    }
+    static GUIDE: std::sync::LazyLock<Vec<crate::update::Block>> = std::sync::LazyLock::new(|| {
+        let chapter = include_str!("../../../docs/book/src/guide/design-approach.md");
+        let modeling = chapter.split("## Finding help").next().unwrap_or(chapter);
+        crate::update::parse_markdown(modeling)
+    });
+    let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_workspace_guide"), "library", solidcraft_ui_text::tr_label("Documentation"))
+        .cards(2.0)
+        .actions("", "Close", None)
+        .show(ctx, true, |ui| {
+            egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.65).show(ui, |ui| {
+                crate::update::markdown_blocks(ui, &GUIDE, &solidcraft_theme::Tokens::get());
+            });
+        });
+    if closed || action == ui_kit::Action::Cancel {
+        app.help.guide = false;
+    }
 }
 
 fn about(app: &mut SolveApp, ctx: &egui::Context) {
@@ -229,15 +259,17 @@ fn about(app: &mut SolveApp, ctx: &egui::Context) {
                 ui_kit::Text::Note("description"),
             );
             crate::policy::note(app, ui, "about:managed");
-            ui.horizontal(|ui| {
-                for link in crate::links::LINKS {
-                    let button = ui_kit::button(ui, solidcraft_ui_text::tr(link.label), ui_kit::Button::Normal).backing_on_hover_text(link.url);
-                    crate::scenario::publish_target(&format!("about:{}", link.id), button.rect);
-                    if button.clicked() {
-                        crate::links::run(ui.ctx(), link.id);
+            if app.account_design.is_none() {
+                ui.horizontal(|ui| {
+                    for link in crate::links::LINKS {
+                        let button = ui_kit::button(ui, solidcraft_ui_text::tr(link.label), ui_kit::Button::Normal).backing_on_hover_text(link.url);
+                        crate::scenario::publish_target(&format!("about:{}", link.id), button.rect);
+                        if button.clicked() {
+                            crate::links::run(ui.ctx(), link.id);
+                        }
                     }
-                }
-            });
+                });
+            }
             let copy = ui_kit::button(ui, solidcraft_ui_text::tr_label("Copy diagnostic information"), ui_kit::Button::Normal);
             crate::scenario::publish_target("about:copy_diagnostics", copy.rect);
             if copy.clicked() {
@@ -279,6 +311,21 @@ fn about(app: &mut SolveApp, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_help_opens_the_guide_and_omits_project_actions() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.account_design = Some(Box::new(|_| Ok(())));
+        let ctx = h.ctx.clone();
+        run(&mut h.app, &ctx, "docs");
+        assert!(h.app.help.guide);
+        assert!(crate::links::pills(&h.app, true).is_empty());
+        for item in ["version", "updates"].into_iter().chain(crate::links::LINKS.iter().map(|link| link.id)) {
+            assert!(!available(&h.app, item), "{item}");
+        }
+        run(&mut h.app, &ctx, "about");
+        assert!(h.app.help.about);
+    }
 
     #[test]
     fn the_attributions_read_as_formatted_text_not_raw_markdown() {

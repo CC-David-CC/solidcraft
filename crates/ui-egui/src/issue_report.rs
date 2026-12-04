@@ -964,7 +964,13 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         ctx.memory_mut(|m| m.request_focus(id));
     }
     let Some(mut draft) = app.issue_report.draft.take() else { return };
-    let (retake, close) = if ticket::enabled(app) && !draft.github { ticket::show(app, &mut draft, ctx) } else { form::show(app, &mut draft, ctx) };
+    let (retake, close) = if app.account_design.is_some() {
+        (false, form::workspace(&mut draft, ctx))
+    } else if ticket::enabled(app) && !draft.github {
+        ticket::show(app, &mut draft, ctx)
+    } else {
+        form::show(app, &mut draft, ctx)
+    };
     if !close {
         app.issue_report.draft = Some(draft);
         if retake {

@@ -90,6 +90,35 @@ fn screenshot(app: &mut SolveApp, draft: &mut Draft, ui: &mut Ui) -> bool {
     retake
 }
 
+/// Keep the reviewed report on this device when the document belongs to WebOS Files.
+pub(super) fn workspace(draft: &mut Draft, ctx: &egui::Context) -> bool {
+    let (closed, action) = ui_kit::Window::new(Id::unique("sc_issue_report"), "bug_report", tr_label("Report a bug"))
+        .cards(2.0)
+        .fields()
+        .actions(tr_label("Copy report"), tr_label("Close draft"), None)
+        .show(ctx, true, |ui| {
+            egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.60).show(ui, |ui| {
+                answer(ui, "What happened?", "Describe the problem you saw", &mut draft.description, "issue_report_body", 3);
+                answer(
+                    ui,
+                    "Steps to reproduce (optional)",
+                    "What did you do just before the problem? A short list is enough",
+                    &mut draft.steps,
+                    "issue_report_steps",
+                    2,
+                );
+                answer(ui, "Expected result (optional)", "What did you expect to see?", &mut draft.expected, "issue_report_expected", 2);
+                ui_kit::section(ui, "issue-report-technical", tr_label("Technical details"), false, |ui| {
+                    ui_kit::text_area(ui, tr_label("Technical details"), Id::unique("issue_report_technical"), &mut draft.body, 8, MAX_BODY);
+                });
+            });
+        });
+    if action == ui_kit::Action::Ok {
+        ctx.copy_text(draft.report_body());
+    }
+    closed || action == ui_kit::Action::Cancel
+}
+
 /// Returns whether to retake the screenshot and whether the user closed the form.
 pub(super) fn show(app: &mut SolveApp, draft: &mut Draft, ctx: &egui::Context) -> (bool, bool) {
     let mut retake = false;
