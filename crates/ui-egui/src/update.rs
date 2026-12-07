@@ -700,6 +700,9 @@ impl Updater {
 
 /// The Update button shows.
 pub fn offered(app: &SolveApp) -> Option<&Release> {
+    if app.account_design.is_some() {
+        return None;
+    }
     let r = app.updater.release.as_ref()?;
     app.preferences.update.offers(r, current_version(), unix_now()).then_some(r)
 }
@@ -707,7 +710,8 @@ pub fn offered(app: &SolveApp) -> Option<&Release> {
 /// Checks may run here: a release build with the host's HTTP client, or a test feed, unless the
 /// organization's policy turned checks off.
 pub fn available(app: &mut SolveApp) -> bool {
-    !app.updater.off
+    app.account_design.is_none()
+        && !app.updater.off
         && app.policy.mandatory.check_for_updates != Some(false)
         && (app.updater.feed.is_some() || (app.services.http_get.is_some() && app.updater.kind().checks()))
 }

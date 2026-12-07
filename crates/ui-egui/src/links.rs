@@ -89,7 +89,7 @@ pub fn run(ctx: &egui::Context, id: &str) -> bool {
 
 /// The links whose title bar pill is on.
 pub fn title_bar(app: &SolveApp) -> impl Iterator<Item = &'static Link> + '_ {
-    LINKS.iter().filter(|l| (l.shown)(&app.preferences))
+    LINKS.iter().filter(|l| app.account_design.is_none() && (l.shown)(&app.preferences))
 }
 
 /// The title bar's pills, left to right; `wide` gives the named ones their name.
