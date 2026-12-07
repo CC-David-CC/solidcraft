@@ -2051,10 +2051,13 @@ fn encode_unsigned_design(
 const ACCOUNT_DESIGN_BYTES: usize = 128 << 20;
 
 fn account_design_path(path: &str, command: &str) -> Result<()> {
+    let file = std::path::Path::new(path);
+    // WebOS Files routes old SolveCraft projects to this account editor.
+    let legacy_extension = file.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("solvecraft"));
     if path.len() > 2048
         || path.split('/').any(|part| matches!(part, "" | "." | ".."))
         || path.chars().any(|ch| ch == '\\' || ch.is_control())
-        || !solidcraft_io::is_design_container_path(std::path::Path::new(path))
+        || !(solidcraft_io::is_design_container_path(file) || legacy_extension)
     {
         return Err(bad(command, "Choose a native account design file."));
     }
@@ -3377,6 +3380,24 @@ mod tests {
         assert_eq!(reopened.path.as_deref(), Some(destination));
         assert!(!reopened.is_dirty());
         assert!((volume(&mut reopened) - 500.0).abs() < 1e-6);
+        let legacy_path = "Documents/Legacy.SOLVECRAFT";
+        let mut legacy = Session::open_account_design(Some(legacy_path), &bytes, false).unwrap();
+        assert_eq!(legacy.path.as_deref(), Some(legacy_path));
+        assert!((volume(&mut legacy) - 500.0).abs() < 1e-6);
+        legacy
+            .execute(
+                "timeline.redefine",
+                &json!({"feature":feature,"command":"solid.extrude",
+                "params":{"sketch":sketch,"profiles":"all","distance":6,"operation":"new"}}),
+            )
+            .unwrap();
+        let (legacy_receipt, legacy_bytes) = legacy.prepare_account_save(legacy_path).unwrap();
+        legacy.adopt_account_save(legacy_receipt).unwrap();
+        let mut legacy = Session::open_account_design(Some(legacy_path), &legacy_bytes, false).unwrap();
+        assert_eq!(legacy.path.as_deref(), Some(legacy_path));
+        assert!((volume(&mut legacy) - 600.0).abs() < 1e-6);
+        assert!(Session::open_account_design(Some(legacy_path), b"invalid design", false).is_err());
+        assert!(Session::open_account_design(Some("../Legacy.solvecraft"), &legacy_bytes, false).is_err());
         assert!(Session::open_account_design(None, &bytes, false).is_err());
         assert!(Session::open_account_design(Some("Documents/Plate.step"), &bytes, false).is_err());
         let draft = part.capture_account_draft().unwrap();

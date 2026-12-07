@@ -1337,6 +1337,31 @@ fn short_sketch_options_paints_and_scrolls_inside_the_viewport() {
 }
 
 #[test]
+fn portrait_sketch_controls_fit_with_the_browser_open() {
+    for (width, height) in [(360, 676), (411, 430)] {
+        let mut h = Harness::new();
+        h.call("ui.resize", json!({"width":width,"height":height}));
+        h.app.run("sketch.create", json!({"plane":"XY"})).unwrap();
+        h.app.run("sketch.rectangle.two_point", json!({"p0":[0,0],"p1":[40,30]})).unwrap();
+        h.app.start("sketch.rectangle.two_point");
+        h.settle();
+
+        let frame = h.app.universal_panel_frame().unwrap();
+        assert!(frame.layout.extent.width <= frame.layout.capacity.size.width + 0.5);
+        let viewport = h.app.viewport.rect.unwrap();
+        for name in ["browser", crate::sketch_palette::INSTANCE_ID] {
+            let panel = frame.layout.sections.iter().find(|section| section.instance.0 == name).unwrap();
+            let rect = crate::panel_runtime::egui_rect(panel.outer);
+            assert!(rect.left() >= viewport.left() && rect.right() <= viewport.right(), "{name}: {rect:?} outside {viewport:?}");
+        }
+        let finish = rect_of("sketch_palette:finish").unwrap();
+        assert!(viewport.contains_rect(finish), "{finish:?} outside {viewport:?}");
+        h.call("ui.click", json!({"x":finish.center().x,"y":finish.center().y}));
+        assert!(h.app.session.active_sketch.is_none());
+    }
+}
+
+#[test]
 fn selection_drag_released_over_a_card_leaves_no_rubber_band() {
     let mut h = Harness::new();
     h.call("ui.resize", json!({"width":1400,"height":900}));

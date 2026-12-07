@@ -57,6 +57,9 @@ format is the same as `.sc`. Tests: `legacy_extension_and_format_tag_still_open`
 `run_results.rs`, a JSON and a container under `.solvecraft`) and
 `legacy_design_files_open_by_contents` (MCP `open`).
 
+WebOS Files routes `.solvecraft` projects to the SolidCraft account editor. The editor reads
+the design contents and keeps the original account path on Save. New projects get `.sc` by default.
+
 Designs record their format as `"format": "solidcraft/N"`. Files saved by builds up to 0.5 say
 `"format": "solvecraft/N"`; `crates/doc/src/format.rs` (`version_of`) reads both prefixes and
 upgrades them as usual (the file is re-tagged `solidcraft/N` when saved). Not

@@ -486,9 +486,10 @@ mod web {
             }
         }
 
-        /// Files from the computer, writes to store, messages and the autosave.
+        /// Browser downloads and the standalone editor's file storage.
         fn files_tick(&mut self, ctx: &egui::Context) {
-            if !self.launch.persists() {
+            let persists = self.launch.persists();
+            if !persists && !self.launch.account {
                 return;
             }
             if self.files.ctx.borrow().is_none() {
@@ -500,7 +501,13 @@ mod web {
                 ctx.request_repaint();
                 return;
             }
-            files::flush(&self.files);
+            files::flush(&self.files, persists);
+            for (text, error) in self.files.messages.borrow_mut().drain(..) {
+                self.app.set_status(text, error);
+            }
+            if !persists {
+                return;
+            }
             // A write to the computer's disk that failed: the design is not saved after all.
             for path in self.files.unsaved.borrow_mut().drain(..) {
                 if self.app.session.path.as_deref() == Some(path.as_str()) {
@@ -518,9 +525,6 @@ mod web {
             for path in self.files.gone.borrow_mut().drain(..) {
                 self.app.home.recent.retain(|r| *r != path);
                 self.app.home.opened_at.remove(&path);
-            }
-            for (text, error) in self.files.messages.borrow_mut().drain(..) {
-                self.app.set_status(text, error);
             }
             let mut incoming: Vec<_> = self.files.incoming.borrow_mut().drain(..).collect();
             // A glTF file's buffers picked with it are kept next to it, not opened.
@@ -544,7 +548,7 @@ mod web {
                     if let Err(e) = vfs::write(&path, &bytes) {
                         self.app.set_status(e.to_string(), true);
                     }
-                    files::flush(&self.files);
+                    files::flush(&self.files, persists);
                     path
                 } else {
                     let path = format!("{}{name}", files::UPLOAD);
@@ -1429,7 +1433,19 @@ mod web {
                         }
                         let (panel, opener, saver, shown) = (files.clone(), files.clone(), files.clone(), files.clone());
                         let (restorable, restorer) = (files.clone(), files.clone());
-                        let services = if !launch.persists() { Services::default() } else { Services {
+                        let services = if launch.account {
+                            Services {
+                                pick_open: Some(Box::new(move |extensions| Box::pin(files::pick_upload(&opener, extensions)))),
+                                // The host owns editable designs. The existing export commands
+                                // still need a browser download destination.
+                                pick_save: Some(Box::new(|name, exts| {
+                                    let destination = (!exts.contains(&solidcraft_engine::io::DESIGN_EXT))
+                                        .then(|| format!("{}{name}", files::DOWNLOADS));
+                                    Box::pin(std::future::ready(destination))
+                                })),
+                                ..Default::default()
+                            }
+                        } else if !launch.persists() { Services::default() } else { Services {
                             // Open shows the browser's open dialog for a design where it has one
                             // (the file keeps its handle, so Save writes back to it), else the
                             // browser's files window. A command that reads another kind of file

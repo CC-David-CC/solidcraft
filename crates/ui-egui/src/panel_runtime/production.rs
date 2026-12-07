@@ -1032,7 +1032,14 @@ fn registry() -> PanelResult<PanelRegistry> {
                 _ => Zone::Left,
             },
             min_size: Size {
-                width: if history { crate::ui_kit::history_width(false) } else { 240.0 },
+                width: match product {
+                    Product::History => crate::ui_kit::history_width(false),
+                    // The Browser can move header actions to a second row. Sketch tools
+                    // wrap in their palette, so both columns can fit a phone viewport.
+                    Product::Browser => 160.0,
+                    Product::SketchOptions => 192.0,
+                    _ => 240.0,
+                },
                 height: match product {
                     Product::RenderLibrary => 180.0,
                     Product::Bom => 200.0,

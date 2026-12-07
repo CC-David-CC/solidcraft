@@ -1,0 +1,3 @@
+| docs/webos-qa/s10-preview-imported-project.png | WebOS contributors | Original QA screenshot of SolidCraft on the Galaxy S10+ displaying a synthetic imported model reopened from My files | MIT OR Apache-2.0 |
+| docs/webos-qa/s10-preview-sketch.png | WebOS contributors | Original QA screenshot of SolidCraft on the Galaxy S10+ with a synthetic rectangle and the sketch panel | MIT OR Apache-2.0 |
+| docs/webos-qa/s10-optimized-import-reopened.png | WebOS contributors | Original QA screenshot of the optimized Galaxy S10+ preview showing the synthetic STL reopened as an editable project | MIT OR Apache-2.0 |

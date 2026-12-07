@@ -344,11 +344,11 @@ pub fn start(files: &Rc<Files>) {
     });
 }
 
-/// Store what commands wrote: OPFS paths into OPFS, download paths as downloads.
-pub fn flush(files: &Rc<Files>) {
+/// Deliver export downloads and, in the standalone editor, forward persistent writes.
+pub fn flush(files: &Rc<Files>, persists: bool) {
     for (path, bytes) in vfs::take_writes() {
         match disk::route(&path) {
-            disk::WriteTo::Opfs => {
+            disk::WriteTo::Opfs if persists => {
                 let name = path.strip_prefix(OPFS).unwrap_or(&path).to_string();
                 {
                     let mut e = files.entries.borrow_mut();
@@ -365,14 +365,14 @@ pub fn flush(files: &Rc<Files>) {
                     }
                 });
             }
-            disk::WriteTo::Disk => disk::enqueue(files, &path, bytes),
+            disk::WriteTo::Disk if persists => disk::enqueue(files, &path, bytes),
             disk::WriteTo::Download => {
                 let name = path.strip_prefix(DOWNLOADS).unwrap_or(&path);
                 if let Err(e) = download(name, &bytes) {
                     files.say(format!("{name}: {e}"), true);
                 }
             }
-            disk::WriteTo::Memory => {}
+            disk::WriteTo::Opfs | disk::WriteTo::Disk | disk::WriteTo::Memory => {}
         }
     }
 }
@@ -448,7 +448,7 @@ pub fn rename(files: &Rc<Files>, from: &str, to: &str) -> Result<(), String> {
     let bytes = vfs::read(&format!("{OPFS}{from}"), solidcraft_engine::io::MAX_DESIGN_BYTES).map_err(|e| e.to_string())?;
     vfs::write(&format!("{OPFS}{to}"), &bytes).map_err(|e| e.to_string())?;
     delete(files, from);
-    flush(files);
+    flush(files, true);
     Ok(())
 }
 
