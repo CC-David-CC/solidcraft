@@ -98,6 +98,13 @@ export function createSolidCraftEditor({frame,state,authorize,files,native,save,
       live(check);
       requireLive(JSON.stringify(target) === JSON.stringify(snapshot(state)));
     }
+    function newer(previous,seen) {
+      const {revision,humanGeneration} = seen;
+      return BigInt(revision) >= BigInt(previous.revision) &&
+        Number.isSafeInteger(humanGeneration) && humanGeneration >= previous.humanGeneration &&
+        (revision !== previous.revision || humanGeneration !== previous.humanGeneration) &&
+        JSON.stringify({...previous,revision,humanGeneration}) === JSON.stringify(seen);
+    }
     busy = true;
     try {
       guard(firstCheck);
@@ -112,17 +119,30 @@ export function createSolidCraftEditor({frame,state,authorize,files,native,save,
       if (busy || id !== method || retired || writer !== signal) return changed(target.revision);
       busy = true;
       let admitted = false, capture, writing, expected;
-      const current = () => guard(check);
+      let basis = target;
+      const current = () => {
+        live(check);
+        requireLive(JSON.stringify(basis) === JSON.stringify(snapshot(state)));
+      };
       try {
+        live(check);
+        const seen = snapshot(state);
+        // A fresh inspection may observe a newer revision of the very same
+        // part. No pending edit follows the user, and only a successful read
+        // advances the writer. Keep the file pin, owner and instance fixed.
+        if (newer(target,seen)) basis = seen;
         current();
         const encoded = JSON.stringify(input);
         requireLive(typeof encoded === 'string' && new TextEncoder().encode(encoded).length <= 32768);
         const action = JSON.parse(encoded);
-        const {instanceId,sessionId,documentId,resourceId,revision} = target;
+        const {instanceId,sessionId,documentId,resourceId,revision} = basis;
         requireLive(await authorize(candidate,{instanceId,sessionId,documentId,resourceId,operation:id}) === true);
         current();
         requireLive(object(action) && Object.keys(action).length === 2 && object(action.arguments) &&
           typeof action.name === 'string' && JSON.stringify(input) === encoded);
+        // A definitive refusal must consume its one-use grant too. No write,
+        // save ticket or model retry may follow a changed human revision.
+        if (basis !== target && action.name !== 'inspect_design') return changed(basis.revision);
         const saving = action.name === 'save', args = action.arguments;
         const path = Object.hasOwn(args,'path') ? args.path : target.path;
         if (saving && (!pathOK(path) || Object.keys(args).some(k => k !== 'path')))
@@ -139,7 +159,7 @@ export function createSolidCraftEditor({frame,state,authorize,files,native,save,
           expected = await digest(capture.bytes);
           current();
         }
-        const reply = await issue(frame,target,encoded,signal,current,() => {
+        const reply = await issue(frame,basis,encoded,signal,current,() => {
           admitted = true;
           if (saving) {
             writing = Promise.resolve(save(capture));
@@ -147,7 +167,7 @@ export function createSolidCraftEditor({frame,state,authorize,files,native,save,
           }
         },capture);
         if (!admitted) {
-          retired = true;
+          retired = !newer(target,snapshot(state));
           return changed(reply.projectState?.revision);
         }
         if (saving) {
@@ -169,8 +189,14 @@ export function createSolidCraftEditor({frame,state,authorize,files,native,save,
         }
         live(check);
         const after = snapshot(state);
-        requireLive(JSON.stringify({...target,revision:after.revision}) === JSON.stringify(after) &&
+        requireLive(JSON.stringify({...basis,revision:after.revision}) === JSON.stringify(after) &&
           after.revision === reply.projectState.revision && BigInt(after.revision) >= BigInt(revision));
+        if (basis !== target) {
+          requireLive(after.revision === basis.revision);
+          if (reply.status !== 'ok' || reply.result?.isError === true ||
+              !Array.isArray(reply.result?.content) || !reply.result.content.length)
+            return changed(after.revision);
+        }
         target = after;
         if (reply.status === 'refused') return {...text('Unsupported command or parameters.',true),revision:after.revision};
         requireLive(reply.status === 'ok' && Array.isArray(reply.result?.content));
@@ -274,18 +300,9 @@ export function connectSolidCraft({host,context,storage,native,frame,element,acc
   const adapter = createSolidCraftEditor({frame,state,authorize,files:context.files,native,save,
     refresh:async () => { accountSession.observe(); }});
   const editor = {...adapter,capture,generation:() => humanGeneration,
-    commands:[{id:method,description:'Run a scoped SolidCraft tool on the linked design.',
-      parameters:{type:'object',required:['name','arguments'],additionalProperties:false,
-        properties:{name:{type:'string'},arguments:{type:'object'}}}}],
-    review:stale,execute:stale,
-    async history(direction,stamp,check) {
-      requireLive(['undo','redo'].includes(direction) && capture().stamp === stamp);
-      await check.refresh?.();
-      const target = snapshot(state);
-      const guard = () => { check(); requireLive(capture().stamp === stamp); };
-      const r = await issue(frame,target,JSON.stringify({name:direction,arguments:{}}),signal,guard,()=>{});
-      return r.status === 'ok' && r.result?.isError !== true;
-    }};
+    // Account editing is private to the terminal writer. Legacy Desktop
+    // actions have separate authorization and cannot select this dispatcher.
+    commands:[],review:stale,execute:stale};
   const fileBinding = {
     snapshot() {
       const {identity,binding} = storage.inspect();

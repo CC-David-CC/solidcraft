@@ -195,9 +195,9 @@ test('pinned craft-chat performs a writer grant through connectSolidCraft',
   {skip:!env.CRAFT_CHAT},async () => {
   const {bindCraftChat} = await import(pathToFileURL(env.CRAFT_CHAT));
   const f = fixture(), scope = f.state;
-  let bridge,perform,grant,finished = 0;
-  const host = {signal:signal(),w:{ownerSub:scope.ownerId},
-    commands:{documentToken:()=> 'window',bindDocument:()=>check,register(id,fn){perform=fn;return check;}},
+  let bridge,grant,finished = 0;
+  const host = {signal:signal(),w:{ownerSub:scope.ownerId,app:'solidcraft'},
+    commands:{documentToken:()=> 'window',bindDocument:()=>check,register(){assert.fail("A private writer must not be registered");}},
     connectCraft(value){bridge=value;return check;},claimCraftReview:()=>grant};
   const session = {valid:()=>true,signal:signal()};
   const conn = connectSolidCraft({...f.deps,bindCraftChat,host,element:new EventTarget(),signal:host.signal,valid:()=>true,
@@ -208,15 +208,24 @@ test('pinned craft-chat performs a writer grant through connectSolidCraft',
   const offer = await bridge.capture();
   await bridge.openWriter(offer,session,signal());
   grant = {writer:session,check,finish:()=>finished++};
-  assert.equal((await perform(execute,{signal:signal()})).revision,'2');
+  assert.equal((await bridge.mcp(execute,signal())).revision,'2');
   assert.equal(finished,1);
   assert.deepEqual(f.calls,[execute]);
+  f.live.revision=scope.revision='3';
+  const stale=await bridge.mcp(execute,signal());
+  assert.equal(stale.applied,false);
+  assert.equal(stale.status,'document-changed');
+  assert.equal(finished,2);
+  assert.deepEqual(f.calls,[execute]);
+  assert.equal((await bridge.mcp(inspect,signal())).revision,'3');
+  assert.equal(finished,3);
+  assert.deepEqual(f.calls,[execute,inspect]);
   conn.dispose();
 });
 
 test('generated tools survive shared craftServer dispatch, explicit links and fresh open',
   {skip:!shared},async () => {
-  const {craftServer} = await import(pathToFileURL(env.CRAFT_MCP));
+  const {appServer:craftServer} = await import(pathToFileURL(env.CRAFT_MCP));
   const tools = JSON.parse(await readFile(env.SOLIDCRAFT_TOOLS,'utf8'));
   const f = fixture(), write = await f.start();
   let current,opened=0;
@@ -296,5 +305,40 @@ test('a queued permit expires even if the timer has not fired',async t => {
   const deadline = performance.now()+60000;
   f.hooks.before = () => t.mock.method(performance,'now',()=>deadline);
   assert.equal((await send()).applied,false);
+  assert.equal(f.calls.length,0);
+});
+
+const inspect={name:'inspect_design',arguments:{}};
+
+test('only a fresh read follows a human edit, and stale actions stay spent',async () => {
+  const f=fixture(original),write=await f.start(),candidate={};
+  f.live.revision=f.state.revision='2';
+  f.state.humanGeneration++;
+  assert.equal((await write(execute,candidate)).applied,false);
+  assert.equal((await write({name:'save',arguments:{path:copy}})).applied,false);
+  assert.equal(f.writes.length,0);
+  assert.equal((await write(inspect)).revision,'2');
+  assert.equal((await write(execute,candidate)).applied,false);
+  assert.equal((await write()).revision,'3');
+  assert.deepEqual(f.calls,[inspect,execute]);
+});
+
+test('even a fresh inspection cannot move across a different resource or owner',async () => {
+  for (const key of ['workspaceId','ownerId','instanceId','sessionId','documentId','generation','acceptedRevision','sha256']) {
+    const f=fixture(original),write=await f.start();
+    f.live.revision=f.state.revision='2';
+    f.state[key]+='1';
+    assert.equal((await write(inspect)).applied,false,key);
+    assert.equal(f.calls.length,0,key);
+  }
+});
+
+test('a denied inspection cannot advance a stale writer',async () => {
+  const f=fixture(original),write=await f.start();
+  f.state.humanGeneration++;
+  f.hooks.admit=()=>false;
+  assert.equal((await write(inspect)).applied,false);
+  f.hooks.admit=()=>true;
+  assert.equal((await write()).applied,false);
   assert.equal(f.calls.length,0);
 });
