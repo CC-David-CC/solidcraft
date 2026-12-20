@@ -5,7 +5,7 @@ use std::{cell::RefCell, rc::Rc};
 use serde_json::{Value, json};
 use solidcraft_engine::{Session, cmd::PreparedAccountSave};
 use solidcraft_ui_egui::{AccountDesignFn, AccountDesignRequest, SolveApp};
-use wasm_bindgen::JsValue;
+use wasm_bindgen::{JsCast, JsValue};
 
 use crate::account_port::{AccountPort, field, string};
 
@@ -116,6 +116,7 @@ impl AccountView {
             "session-save" => self.capture_session_save(app, packet, id),
             "session" => self.session(app, packet, id),
             "dialog-result" => self.dialog_result(app, packet, id),
+            "mcp" => self.mcp(app, packet, id),
             "operation" => self.operation(app, packet, id),
             _ => Ok(()),
         }
@@ -262,6 +263,61 @@ impl AccountView {
         )
     }
 
+    // A posted message is never authority. Consume the parent writer's exact permit
+    // on this stack, after draining the queue and before borrowing the live session.
+    fn mcp(&self, app: &mut SolveApp, packet: &JsValue, id: String) -> Result<(), String> {
+        let mut reply = json!({"requestId":id,"status":"document-changed"});
+        let session = &app.session;
+        let path = field(packet, "path");
+        let bound = number(packet, "documentId") == Some(session.uid)
+            && match &session.path {
+                Some(expected) => path.as_string().as_ref() == Some(expected),
+                None => path.is_null(),
+            };
+        let input = bounded(packet, "input", 32768).and_then(|s| serde_json::from_str::<Value>(&s).ok());
+        if bound
+            && !self.suspended()
+            && !Self::unfinished(app)
+            && self.action.try_borrow().is_ok_and(|action| action.is_none())
+            && let Some(input) = input
+        {
+            let saving = input["name"] == "save";
+            let ready = if saving {
+                self.dialog.is_none()
+                    && self.pending.as_ref().is_some_and(|save| {
+                        bounded(packet, "ticket", 20).as_ref() == Some(&save.ticket)
+                            && string(packet, "destination").as_ref() == Some(&save.path)
+                            && save.document == session.uid.to_string()
+                            && save.revision == session.revision.to_string()
+                    })
+            } else {
+                !self.busy()
+            };
+            if ready && Self::targets(app, packet) && admitted(packet) {
+                reply["status"] = json!("ok");
+                if !saving {
+                    // Never use a person's preselection to infer the target of an extrusion.
+                    let selection = std::mem::take(&mut app.session.selection);
+                    let result = solidcraft_mcp::webos::dispatch(&input, |command, params| {
+                        let reply = app.run(command, params)?;
+                        if solidcraft_engine::standard_view(command).is_some() {
+                            app.follow_view_request(false);
+                        }
+                        Ok(reply)
+                    });
+                    app.session.selection = selection;
+                    match result {
+                        Ok(result) => reply["result"] = result,
+                        Err(_) => reply["status"] = json!("refused"),
+                    }
+                }
+            }
+        }
+        reply["projectState"] = self.state(app);
+        self.port.publish("project-state", reply["projectState"].clone(), None)?;
+        self.port.publish("mcp-result", reply, None)
+    }
+
     fn operation(&self, app: &mut SolveApp, packet: &JsValue, id: String) -> Result<(), String> {
         let document = bounded(packet, "documentId", 20).ok_or("Invalid SolidCraft project target.")?;
         let mut reply = json!({"requestId":id,"documentId":document});
@@ -313,6 +369,14 @@ impl AccountView {
         }
         self.port.publish("operation-result", reply, None)
     }
+}
+
+fn admitted(packet: &JsValue) -> bool {
+    web_sys::window()
+        .and_then(|window| field(window.as_ref(), "__webosSolidCommit").dyn_into::<js_sys::Function>().ok())
+        .and_then(|gate| gate.call1(&JsValue::UNDEFINED, packet).ok())
+        .and_then(|result| result.as_bool())
+        == Some(true)
 }
 
 fn bounded(packet: &JsValue, field: &str, maximum: usize) -> Option<String> {

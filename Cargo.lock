@@ -6337,6 +6337,7 @@ version = "0.45.0"
 dependencies = [
  "image",
  "serde_json",
+ "sha2 0.10.9",
  "solidcraft-control",
  "solidcraft-engine",
  "solidcraft-gpu",
@@ -6589,6 +6590,7 @@ dependencies = [
  "solidcraft-control",
  "solidcraft-engine",
  "solidcraft-look",
+ "solidcraft-mcp",
  "solidcraft-ui-egui",
  "solidcraft-ui-text",
  "url",

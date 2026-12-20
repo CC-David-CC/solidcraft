@@ -5055,3 +5055,105 @@ fn installed_plugins_are_listed_and_called_as_tools_until_removed() {
     assert!(call(&mut s, 4, "tools/call", json!({"name":"gears.make","arguments":{}}))["error"].is_object());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+fn webos_plate(mut call: impl FnMut(&str, Value) -> Value) -> Value {
+    call("inspect_design", json!({"measure": false, "sketches": false}));
+    call("execute", json!({"command":"sketch.create","params":{"plane":"XY"}}));
+    call("execute", json!({"command":"sketch.rectangle.two_point","params":{"p0":[0,0],"p1":[80,50]}}));
+    call("execute", json!({"command":"sketch.finish"}));
+    let plate = call("execute", json!({"command":"solid.extrude","params":{"distance":8}}));
+    let front = call("execute", json!({"command":"view.front"}));
+    let iso = call("execute", json!({"command":"view.isometric"}));
+    assert_ne!(front, iso);
+    assert_webos_plate(call("measure", json!({})), 8.);
+    assert!(plate["feature"].is_u64(), "{plate}");
+    plate["feature"].clone()
+}
+
+fn assert_webos_plate(m: Value, thickness: f64) {
+    assert_eq!(m["bodies"].as_array().unwrap().len(), 1);
+    let body = &m["bodies"][0];
+    assert_eq!(body["closed"], true);
+    for (i, size) in [80., 50., thickness].into_iter().enumerate() {
+        let extent = body["bbox"]["max"][i].as_f64().unwrap() - body["bbox"]["min"][i].as_f64().unwrap();
+        assert!((extent - size).abs() < 1e-6, "{body}");
+    }
+    assert!((body["volume_mm3"].as_f64().unwrap() - 80. * 50. * thickness).abs() < 1e-5);
+}
+
+fn webos_resize(feature: &Value) -> Value {
+    json!({"command":"timeline.edit","params":{"feature":feature,"set":{"extent.distance":10}}})
+}
+
+#[test]
+fn webos_native_plate_round_trip() {
+    use sha2::{Digest, Sha256};
+    let dir = crate::scratch_dir().unwrap();
+    let path = dir.join("original.sc");
+    let copy = dir.join("copy.sc");
+    assert!(!path.exists() && !copy.exists());
+    let mut s = server();
+    let tools = call(&mut s, 1, "tools/list", json!({}));
+    let list = tools["result"]["tools"].as_array().unwrap();
+    assert_eq!(list.len(), 23);
+    assert_eq!(list.iter().filter(|t| crate::webos::supported(t["name"].as_str().unwrap())).count(), 8);
+    let feature = webos_plate(|name, args| tool(&mut s, name, args));
+    tool(&mut s, "save", json!({"path":path}));
+    let digest = |file: &std::path::Path| Sha256::digest(std::fs::read(file).unwrap());
+    let original = digest(&path);
+    drop(s);
+    let mut s = server();
+    tool(&mut s, "open", json!({"path":path}));
+    assert_webos_plate(tool(&mut s, "measure", json!({})), 8.);
+    tool(&mut s, "execute", webos_resize(&feature));
+    tool(&mut s, "save", json!({"path":copy}));
+    drop(s);
+    let changed = digest(&copy);
+    assert_ne!(original, changed);
+    for (file, thickness) in [(&path, 8.), (&copy, 10.)] {
+        let mut fresh = server();
+        tool(&mut fresh, "open", json!({"path":file}));
+        assert_webos_plate(tool(&mut fresh, "measure", json!({})), thickness);
+    }
+    assert_eq!(original, digest(&path));
+    assert_eq!(changed, digest(&copy));
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(copy).unwrap();
+}
+
+#[test]
+fn webos_account_history_is_shared_with_human() {
+    use solidcraft_engine::Session;
+    fn scoped(s: &mut Session, name: &str, args: Value) -> Value {
+        let result = crate::webos::dispatch(&json!({"name":name,"arguments":args}), |id, p| s.execute(id, &p).map_err(|e| e.to_string())).unwrap();
+        assert_ne!(result["isError"], true, "{result}");
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+    let mut s = Session::default();
+    let feature = webos_plate(|name, args| scoped(&mut s, name, args));
+    let (receipt, original) = s.prepare_account_save("Documents/Plate.sc").unwrap();
+    s.adopt_account_save(receipt).unwrap();
+    let mut other = Session::open_account_design(Some("Documents/Plate.sc"), &original, false).unwrap();
+    assert_ne!(s.uid, other.uid);
+    scoped(&mut other, "execute", webos_resize(&feature));
+    let revision = other.revision;
+    other.execute("edit.undo", &json!({})).unwrap();
+    assert!(other.revision > revision);
+    assert_webos_plate(scoped(&mut other, "measure", json!({})), 8.);
+    scoped(&mut other, "redo", json!({}));
+    assert_webos_plate(scoped(&mut other, "measure", json!({})), 10.);
+    scoped(&mut other, "undo", json!({}));
+    other.execute("edit.redo", &json!({})).unwrap();
+    let (_, copy) = other.prepare_account_save("Documents/Copy.sc").unwrap();
+    let mut reopened = Session::open_account_design(Some("Documents/Copy.sc"), &copy, false).unwrap();
+    assert_webos_plate(scoped(&mut reopened, "measure", json!({})), 10.);
+    assert_webos_plate(scoped(&mut s, "measure", json!({})), 8.);
+    for input in [
+        json!({"name":"execute","arguments":{"command":"file.save","params":{"path":"x.sc"}}}),
+        json!({"name":"execute","arguments":{"command":"solid.extrude","params":{"distance":8,"path":"x"}}}),
+        json!({"name":"batch","arguments":{"commands":[]}}),
+        json!({"name":"open","arguments":{"path":"../x.sc"}}),
+    ] {
+        assert!(crate::webos::dispatch(&input, |_, _| panic!("unexpected command")).is_err());
+    }
+}

@@ -17,6 +17,7 @@ mod plugin_tools;
 mod server;
 mod skill_reference;
 mod tools;
+pub mod webos;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use backend::{Auto, Remote};
