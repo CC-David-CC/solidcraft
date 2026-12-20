@@ -88,11 +88,14 @@ export function createSolidCraftEditor({frame,state,authorize,files,native,save,
     requireLive(!busy && (!writer || writer.aborted) && !signal.aborted && valid());
     const win = frame.contentWindow, doc = frame.contentDocument;
     let target = snapshot(state), retired = false;
-    function live(check) {
-      check();
+    function assertWriter() {
       native.assertLive();
       requireLive(!retired && !signal.aborted && valid() && !frame.inert && frame.contentWindow === win &&
         doc && frame.contentDocument === doc);
+    }
+    function live(check) {
+      check();
+      assertWriter();
     }
     function guard(check) {
       live(check);
@@ -113,7 +116,7 @@ export function createSolidCraftEditor({frame,state,authorize,files,native,save,
       writer = signal;
     } finally { busy = false; }
 
-    async function write(id,input,candidate,check) {
+    async function write(id,input,candidate,check,commandSignal) {
       if (!object(candidate) || used.has(candidate)) return changed(target.revision);
       used.add(candidate);
       if (busy || id !== method || retired || writer !== signal) return changed(target.revision);
@@ -121,8 +124,23 @@ export function createSolidCraftEditor({frame,state,authorize,files,native,save,
       let admitted = false, capture, writing, expected;
       let basis = target;
       const current = () => {
+        requireLive(!commandSignal?.aborted);
         live(check);
         requireLive(JSON.stringify(basis) === JSON.stringify(snapshot(state)));
+      };
+      // At a successful pre-dispatch boundary a human may have edited this
+      // exact part. Spend the grant, retain the old target and require a new
+      // inspection. A failed check or a different binding still retires it.
+      const afterWait = () => {
+        // Stopping one command cannot authorize a write or end a live
+        // editor session. Check the session even when the command is gone.
+        const stopped = commandSignal?.aborted === true;
+        if (!stopped) check();
+        assertWriter();
+        const seen = snapshot(state);
+        if (newer(basis,seen)) return changed(seen.revision);
+        requireLive(JSON.stringify(basis) === JSON.stringify(seen));
+        if (stopped) return changed(seen.revision);
       };
       try {
         live(check);
@@ -137,7 +155,8 @@ export function createSolidCraftEditor({frame,state,authorize,files,native,save,
         const action = JSON.parse(encoded);
         const {instanceId,sessionId,documentId,resourceId,revision} = basis;
         requireLive(await authorize(candidate,{instanceId,sessionId,documentId,resourceId,operation:id}) === true);
-        current();
+        let stalePart = afterWait();
+        if (stalePart) return stalePart;
         requireLive(object(action) && Object.keys(action).length === 2 && object(action.arguments) &&
           typeof action.name === 'string' && JSON.stringify(input) === encoded);
         // A definitive refusal must consume its one-use grant too. No write,
@@ -148,16 +167,20 @@ export function createSolidCraftEditor({frame,state,authorize,files,native,save,
         if (saving && (!pathOK(path) || Object.keys(args).some(k => k !== 'path')))
           return text('Choose a relative .sc account file.',true);
         await refresh();
-        current();
+        stalePart = afterWait();
+        if (stalePart) return stalePart;
         await verify(files,target,signal);
-        current();
+        stalePart = afterWait();
+        if (stalePart) return stalePart;
         if (saving) {
           capture = await native.captureSessionSave({documentId,revision,path});
-          current();
+          stalePart = afterWait();
+          if (stalePart) return stalePart;
           requireLive(capture && capture.generation === target.generation && capture.documentId === documentId &&
             capture.revision === revision && capture.path === path && decimal(capture.ticket));
           expected = await digest(capture.bytes);
-          current();
+          stalePart = afterWait();
+          if (stalePart) return stalePart;
         }
         const reply = await issue(frame,basis,encoded,signal,current,() => {
           admitted = true;

@@ -342,3 +342,87 @@ test('a denied inspection cannot advance a stale writer',async () => {
   assert.equal((await write()).applied,false);
   assert.equal(f.calls.length,0);
 });
+
+for (const stage of ['authorize','refresh','version','capture']) {
+  test('human edit during '+stage+' keeps the link for a fresh inspection only',async () => {
+    const f=fixture(original),write=await f.start(),grant={};
+    const edit=()=>{
+      f.live.revision=f.state.revision='2';
+      f.state.humanGeneration++;
+    };
+    const once=(obj,key)=>{
+      const original=obj[key];
+      obj[key]=async (...args)=>{
+        obj[key]=original;
+        const value=await original(...args);
+        edit();
+        return value;
+      };
+    };
+    if(stage==='authorize') once(f.hooks,'admit');
+    if(stage==='refresh') once(f.hooks,'refresh');
+    if(stage==='version') once(f.files,'version');
+    if(stage==='capture') once(f.native,'captureSessionSave');
+    const request=stage==='capture'?{name:'save',arguments:{path:copy}}:execute;
+    const stale=await write(request,grant);
+    assert.equal(stale.status,'document-changed');
+    assert.equal(stale.applied,false);
+    assert.equal((await write()).applied,false);
+    assert.deepEqual(f.calls,[]);
+    assert.deepEqual(f.writes,[]);
+    assert.deepEqual(f.acks,stage==='capture'?['failed']:[]);
+    assert.equal((await write(inspect)).isError,false);
+    assert.equal((await write(request,grant)).applied,false);
+    assert.equal((await write()).revision,'3');
+    assert.deepEqual(f.calls,[inspect,execute]);
+  });
+}
+
+test('a simultaneous edit cannot mask a failed pin, a changed owner or a revoked grant',async () => {
+  for (const cause of ['pin','owner','revoked','io']) {
+    const f=fixture(original),write=await f.start();
+    let ok=true;
+    const old=f.files.version;
+    f.files.version=async ()=>{
+      f.files.version=old;
+      f.state.humanGeneration++;
+      if(cause==='owner') f.state.ownerId='another';
+      if(cause==='revoked') ok=false;
+      if(cause==='io') throw Error('offline');
+      return {...f.live,acceptedRevision:cause==='pin'?'other':f.live.acceptedRevision};
+    };
+    assert.equal((await write(execute,{},()=>assert.ok(ok))).applied,false);
+    f.state.ownerId='owner';
+    assert.equal((await write(inspect)).applied,false,cause);
+    assert.deepEqual(f.calls,[]);
+  }
+});
+
+test('a cancelled call during a successful pin check leaves the exact writer available',async () => {
+  for(const race of ['command','writer','pin','identity','frame']) {
+    const f=fixture(original), command = new AbortController();
+    const writer = await createSolidCraftEditor(f.deps).openWriter(f.controller.signal,()=>true,check);
+    const old = f.files.version, spent = {};
+    f.files.version=async (...args)=>{
+      f.files.version=old;
+      command.abort();
+      if(race==='writer') f.controller.abort();
+      if(race==='identity') f.state.sessionId='another';
+      if(race==='frame') f.deps.frame.contentDocument={};
+      if(race==='pin') return {...f.live,acceptedRevision:'file.2'};
+      return old(...args);
+    };
+    const refused=await writer.write('solidcraft-mcp',execute,spent,()=>command.signal.throwIfAborted(),command.signal);
+    assert.equal(refused.applied,false);
+    f.state.sessionId='session';
+    assert.equal((await writer.write('solidcraft-mcp',execute,spent,check,signal())).applied,false);
+    const read = await writer.write('solidcraft-mcp',inspect,{},check,signal());
+    if(race==='command') {
+      assert.equal(read.isError,false);
+      assert.deepEqual(f.calls,[inspect]);
+    } else {
+      assert.equal(read.applied,false,race);
+      assert.deepEqual(f.calls,[],race);
+    }
+  }
+});
