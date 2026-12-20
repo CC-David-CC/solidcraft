@@ -1,10 +1,52 @@
 # SolidCraft account MCP
 
-Use the matching WebOS and webos-qcodex review sources on
-`webos/browser-179-solidcraft`. The WebOS host supplies the signed-in
+Use the WebOS release review linked below and its pinned components. The WebOS host supplies the signed-in
 window, Files and the local editor bridge. Browser actions run in that
 window. The model provider receives a tool declaration and tool results.
 No desktop control socket or API key belongs in this component.
+
+## WebOS browser results on 20 December 2026
+
+The WebOS account editor passed the two-part workflow with hardware
+acceleration and with software rendering. The test paired [SolidCraft
+389d8aee](https://github.com/CC-David-CC/solidcraft/tree/389d8aee346318c184c3e7e2857f15549fece8f3)
+with [WebOS 38a69c15](https://github.com/CC-David-CC/WebOS/tree/38a69c15b51a9bb9a72193c830382eb7390f1790).
+These results cover an isolated browser build.
+
+| Graphics device | SolidCraft canvas | Desktop | Phone layout |
+| --- | --- | --- | --- |
+| Intel UHD 620 | Hardware WebGPU, Chromium 159 | Pass | Pass |
+| NVIDIA GeForce GTX 1060 | Hardware WebGL 2, Chromium 141 | Pass | Pass |
+| SwiftShader | Software WebGL 2, Chromium 159 | Pass | Pass |
+
+Each test checked the renderer on the editor's drawing canvas. Chromium 159
+chose Intel on the dual-GPU machine. The GTX 1060 test used NVIDIA offload
+and the OpenGL backend in a separate Chromium installation. NVIDIA WebGPU
+remains unverified. Chromium warned that automatic software WebGL fallback
+is deprecated. A browser that disables software WebGL may require working
+hardware acceleration. File previews used a CPU rasterizer.
+
+To reproduce the workflow, use the XY sketch described below. Inspect
+the front and isometric views, measure the 8 mm extrusion, save and
+reopen it. Change the extrusion to 10 mm and save a separate copy.
+Reopen both files and compare the original bytes. Each of the six runs
+verified 32,000 and 40,000 mm³, checked the visible outlines against the
+projected geometry and rejected all 34 attempts to repeat a used command.
+The desktop canvas was 1200 × 800. The phone layout used a 382 × 800
+canvas inside a 390 × 844 emulated viewport.
+
+For manual work on a narrow display, tap the exposed part of the XY plane
+and check that Z points out of the screen. Use Fit after changing views
+if you need to bring the whole part into view. Touch and keyboard input
+were tested together.
+
+Browser qcodex 0.179 also completed a 19-call sequence using the existing
+editor and again using fresh editor windows. In a separate run the person
+changed the extrusion to 11 mm while a 10 mm edit was pending. The editor
+rejected the stale edit. The original stayed at 8 mm and the person's
+copy reopened at 44,000 mm³. These checks used a scripted provider and
+temporary in-memory account storage. A physical phone, live model choices,
+server-side storage and billing require separate verification.
 
 ## Build and check
 
@@ -79,7 +121,7 @@ Keep the returned extrusion feature ID. Check `measure {}` for one closed solid,
 
 The Rust tests exercise real geometry, file bytes and history. The Node fixtures simulate the frame and Files service. They do not prove browser rendering, live Desktop registration, manual input in a real window or QCodex inference.
 
-## Verification
+## Earlier checks before the graphics review
 
 The account adapter passed 26 Node checks with the WebOS bridge and
 terminal registry loaded. This includes a stale human edit followed by

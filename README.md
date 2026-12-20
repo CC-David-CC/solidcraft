@@ -50,6 +50,13 @@
 
 *A Raspberry Pi 4 case from an empty design: a sketch dimensioned with the board's parameters, extrude, fillet, shell, the rim rounded in one pick, an M2.5 standoff patterned on the 58 × 49 mm hole rectangle, port cut-outs, vent slots, "Pi 4" engraved in DejaVu Sans Bold and a PETG material defined in the design, with its mass in Properties, then height 24 → 32 mm in Parameters and it all rebuilds. 6× playback with the idle pauses cut. [Full video](https://github.com/tangency-labs/solidcraft/raw/refs/heads/main/docs/screenshots/demo.mp4), recorded with the [demo script](examples/demo/record_ui.sh).*
 
+## WebOS browser compatibility
+
+The [WebOS graphics and editing checks](webos/README.md#webos-browser-results-on-20-december-2026)
+passed on Intel UHD 620 with WebGPU, NVIDIA GTX 1060 with WebGL 2 and
+SwiftShader with software WebGL 2. The review covers desktop and emulated
+phone layouts in a local build.
+
 ## Download
 
 - **Windows:** the [installer][windows-msi].
