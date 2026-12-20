@@ -52,6 +52,8 @@
 
 ## WebOS browser compatibility
 
+[Model and measure two plates in the browser QCodex 0.179 review](docs/browser-qcodex-179.md)
+
 The [WebOS graphics and editing checks](webos/README.md#webos-browser-results-on-20-december-2026)
 passed on Intel UHD 620 with WebGPU, NVIDIA GTX 1060 with WebGL 2 and
 SwiftShader with software WebGL 2. The review covers desktop and emulated
