@@ -238,11 +238,7 @@ impl Resources {
         let evaluated = [Some(planned_layout()), Some(color_layout())];
         let placed = [Some(shared_layout()), Some(instance_layout())];
         let target = |format| [Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::RED })];
-        // The prepass's depth (as bits) and normal.
-        let depth_and_normal = [
-            Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::R32Uint, blend: None, write_mask: wgpu::ColorWrites::RED }),
-            Some(wgpu::ColorTargetState { format: NORMAL_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL }),
-        ];
+        let depth_and_normal = prepass_targets(cfg!(target_arch = "wasm32") && device.adapter_info().backend == wgpu::Backend::Gl);
         let opaque = |label, layout: &wgpu::PipelineLayout, fragment: &str, depth_write_enabled, compare| {
             let pipeline = |source: TriSource| {
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -390,6 +386,16 @@ impl Resources {
     }
 }
 
+// WebGL2 can require a single colour mask for all attachments, even with
+// blending off. R32Uint only stores red, so ALL writes the very same depth bits.
+fn prepass_targets(webgl: bool) -> [Option<wgpu::ColorTargetState>; 2] {
+    let depth_mask = if webgl { wgpu::ColorWrites::ALL } else { wgpu::ColorWrites::RED };
+    [
+        Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::R32Uint, blend: None, write_mask: depth_mask }),
+        Some(wgpu::ColorTargetState { format: NORMAL_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL }),
+    ]
+}
+
 fn target_size(enabled: bool, pixels: [f32; 2], device_limit: u32) -> [u32; 2] {
     if !enabled {
         return [1, 1];
@@ -403,6 +409,18 @@ fn target_size(enabled: bool, pixels: [f32; 2], device_limit: u32) -> [u32; 2] {
 #[cfg(test)]
 mod tests {
     use super::{GroundAo, target_size};
+
+    #[test]
+    fn webgl_ao_prepass_needs_no_independent_blend() {
+        for webgl in [false, true] {
+            let [depth, normal] = super::prepass_targets(webgl).map(Option::unwrap);
+            assert_eq!(depth.format, wgpu::TextureFormat::R32Uint);
+            assert_eq!(normal.format, wgpu::TextureFormat::Rgba8Unorm);
+            assert!(depth.blend.is_none() && normal.blend.is_none());
+            assert_eq!(normal.write_mask, wgpu::ColorWrites::ALL);
+            assert_eq!(depth.write_mask, if webgl { normal.write_mask } else { wgpu::ColorWrites::RED });
+        }
+    }
 
     #[test]
     fn receiver_visibility_follows_the_camera_side_in_both_up_axes() {
