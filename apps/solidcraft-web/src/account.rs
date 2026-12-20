@@ -299,9 +299,10 @@ impl AccountView {
                     // Never use a person's preselection to infer the target of an extrusion.
                     let selection = std::mem::take(&mut app.session.selection);
                     let result = solidcraft_mcp::webos::dispatch(&input, |command, params| {
-                        let reply = app.run(command, params)?;
+                        let mut reply = app.run(command, params)?;
                         if solidcraft_engine::standard_view(command).is_some() {
-                            app.follow_view_request(false);
+                            app.follow_account_view();
+                            reply["camera"] = json!(app.cam);
                         }
                         Ok(reply)
                     });

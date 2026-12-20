@@ -2111,3 +2111,94 @@ fn docked_assistant_beside_an_inverted_view_area_does_not_panic() {
         assert!(h.app.viewport.layout.is_some(), "{side}: a layout for the next frame");
     }
 }
+
+fn account_window(width: u32) -> Harness {
+    // The harness initially draws a desktop. Install a fresh account app only
+    // after sizing the frame, exactly as on a first visit from WebOS.
+    let mut h = Harness::new();
+    h.call("ui.resize", json!({"width":width,"height":800}));
+    h.app = SolveApp::new(Default::default(), Default::default());
+    h.app.account_design = Some(Box::new(|_| Ok(())));
+    h.app.embed_editor = true;
+    h.frames(6);
+    h
+}
+
+#[test]
+fn compact_account_first_visit_leaves_the_plane_and_sketch_accessible() {
+    use solidcraft_engine::panels::{InstanceId, LayoutAction, Mutation};
+
+    let mut h = account_window(382);
+    let layout = h.app.panel_runtime().unwrap().layout().layout();
+    let browser = layout.containing(&InstanceId::new("browser").unwrap()).unwrap();
+    let sketch = layout.containing(&InstanceId::new("sketch-options").unwrap()).unwrap();
+    assert!(browser.collapsed && sketch.collapsed);
+    assert!(browser.column.is_some() && browser.column == sketch.column);
+    let section = sketch.id.clone();
+    for id in ["button:sketch.create", "button:solid.extrude"] {
+        assert!(rect_of("toolbar").unwrap().contains_rect(rect_of(id).unwrap()), "{id}");
+    }
+    h.step(&json!({"click":{"handle":"button:sketch.create"}})).unwrap();
+    h.frames(4);
+    let viewport = h.app.viewport.rect.unwrap();
+    let origin = crate::viewport::projection(&h.app, viewport).to_screen(solidcore_record::Vec3::ZERO).unwrap();
+    let picker = rect_of("dialog:window").unwrap();
+    assert!(picker.top() > origin.y && viewport.contains_rect(picker), "{picker:?} vs {origin:?}");
+    h.step(&json!({"key":"Escape"})).unwrap();
+    h.app.run("sketch.create", json!({"plane":"XY"})).unwrap();
+    h.settle();
+    let toggle = Mutation::Collapse { section, collapsed: false };
+    h.app.dispatch_panel_layout(LayoutAction::Apply { expected_revision: None, mutations: vec![toggle] }).unwrap();
+    h.frames(5);
+    assert!(viewport.contains_rect(h.app.viewport.palette_rect.unwrap()));
+    h.call("ui.resize", json!({"width":414,"height":800}));
+    assert!(rect_of("sketch_palette:look_at").is_some(), "resizing must not fold a panel the person opened");
+    let wide = account_window(1300);
+    let layout = wide.app.panel_runtime().unwrap().layout().layout();
+    let browser = layout.containing(&InstanceId::new("browser").unwrap()).unwrap();
+    let sketch = layout.containing(&InstanceId::new("sketch-options").unwrap()).unwrap();
+    assert!(!browser.collapsed && !sketch.collapsed && browser.column != sketch.column);
+}
+
+#[test]
+fn compact_account_view_fits_all_plate_corners_until_manual_navigation() {
+    fn check_plate(h: &Harness) {
+        let viewport = h.app.viewport.rect.unwrap();
+        let projection = crate::viewport::projection(&h.app, viewport);
+        let bounds = crate::viewport::view_bounds(&h.app);
+        assert!(!bounds.is_empty());
+        for x in [bounds.min.x, bounds.max.x] {
+            for y in [bounds.min.y, bounds.max.y] {
+                for z in [bounds.min.z, bounds.max.z] {
+                    let p = projection.to_screen(solidcore_record::Vec3::new(x, y, z)).unwrap();
+                    assert!(viewport.contains(p) && !covered(&h.app, p), "hidden corner {p:?}");
+                }
+            }
+        }
+    }
+    let mut h = account_window(382);
+    h.app.run("sketch.create", json!({"plane":"XY"})).unwrap();
+    h.app.run("sketch.rectangle.two_point", json!({"p0":[0,0],"p1":[80,50]})).unwrap();
+    h.app.run("sketch.finish", json!({})).unwrap();
+    h.app.run("solid.extrude", json!({"distance":8})).unwrap();
+    h.settle();
+    let revision = h.app.session.revision;
+    let history = h.app.session.undo.len();
+    for id in ["view.front", "view.isometric"] {
+        h.app.run(id, json!({})).unwrap();
+        let requested = h.app.session.camera.unwrap();
+        h.app.follow_account_view();
+        h.settle();
+        assert_eq!(h.app.cam.basis(), requested.basis());
+        check_plate(&h);
+    }
+    h.call("ui.resize", json!({"width":340,"height":800}));
+    check_plate(&h);
+    h.app.cam.distance *= 0.5;
+    h.app.cam.target.x += 10.0;
+    let manual = h.app.cam;
+    h.call("ui.resize", json!({"width":430,"height":860}));
+    assert_eq!(h.app.cam, manual);
+    assert_eq!(h.app.session.revision, revision);
+    assert_eq!(h.app.session.undo.len(), history);
+}

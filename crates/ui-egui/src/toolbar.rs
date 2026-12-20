@@ -1745,6 +1745,12 @@ fn ribbon_contents(app: &mut SolveApp, ui: &mut egui::Ui, shape: RibbonShape) ->
                     cmds.retain(|c| solidcraft_engine::cmd::construction_line_mode(c.id).is_none());
                 }
                 let mut shown = crate::toolbar_custom::buttons(app, &tab, panel, &cmds, promote);
+                // The ordinary ribbon collapses a multi-button group into a menu
+                // at phone widths. Keep the first pinned Create tool immediately
+                // accessible beside New Sketch, with all commands in its menu.
+                if app.shell.compact_account && tab == "MODEL" && panel == "CREATE" {
+                    shown.truncate(1);
+                }
                 // Gallery cells are painted together after the large buttons, in reading order.
                 if tab == "SKETCH" && panel == "CONSTRAIN" {
                     shown.sort_by_key(|c| {

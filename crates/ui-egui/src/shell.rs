@@ -10,6 +10,11 @@ use solidcraft_theme::Tokens;
 pub(crate) struct State {
     /// Per-window Render view state; neither preferences nor document data.
     pub render_focus: bool,
+    /// Account windows do not restore a desktop layout. Only the initial panel preset
+    /// uses this width, so a later resize never folds a panel the person opened.
+    pub compact_account: bool,
+    /// An automatic whole-model fit, owned by this window and this revision only.
+    pub account_fit: Option<(u64, u64, solidcraft_viewport::Camera, egui::Vec2)>,
     pub cards: Vec<Rect>,
     /// Actual workspace overlays above the panel host.
     pub workspace_panels: std::collections::BTreeMap<&'static str, Rect>,
@@ -18,6 +23,58 @@ pub(crate) struct State {
     pub content: Option<Rect>,
     /// The status bar along the window's bottom edge, while it is shown (#7243).
     pub status_bar: Option<Rect>,
+}
+
+/// Two 240-point panel columns and a working gap cannot fit side by side.
+pub(crate) fn compact_width(width: f32) -> bool {
+    width > 0.0 && width < 560.0
+}
+
+impl SolveApp {
+    pub(crate) fn remember_account_fit(&mut self) {
+        if self.account_design.is_some() {
+            self.shell.account_fit = self
+                .viewport
+                .rect
+                .filter(|r| r.is_positive() && r.is_finite())
+                .map(|r| (self.session.uid, self.session.revision, self.cam, r.size()));
+        }
+    }
+
+    /// Repeat a completed fit on a phone resize, never a pan, zoom or orbit.
+    /// Panel changes do not resize the underlying viewport.
+    pub(crate) fn refit_account_on_resize(&mut self) {
+        let Some((uid, revision, cam, size)) = self.shell.account_fit else { return };
+        if self.account_design.is_none()
+            || self.session.uid != uid
+            || self.session.revision != revision
+            || self.cam != cam
+            || self.cam_anim.is_some()
+            || self.pending_fit.is_some()
+            || self.session.active_sketch.is_some()
+            || self.tool.is_some()
+            || self.dialog.is_some()
+        {
+            self.shell.account_fit = None;
+        } else if let Some(r) = self.viewport.rect.filter(|r| r.is_positive() && r.is_finite() && r.size() != size) {
+            if compact_width(size.x) || compact_width(r.width()) {
+                self.fit_view();
+            } else {
+                self.remember_account_fit();
+            }
+        }
+    }
+
+    /// The engine turns to a standard view without knowledge of the host aspect
+    /// ratio. Frame that same direction in the visible room of a narrow window.
+    pub fn follow_account_view(&mut self) {
+        self.follow_view_request(false);
+        if self.shell.compact_account {
+            self.fit_view();
+        } else {
+            self.remember_account_fit();
+        }
+    }
 }
 
 /// Register the actual card, so fitting and pointer shielding use the same rectangle.

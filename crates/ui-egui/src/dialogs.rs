@@ -4442,7 +4442,11 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         app.dialog = Some(d);
         return;
     }
-    let drag_key = side.dialog_offset_key();
+    // Keep the initial plane picker below the origin. A drag remains personal
+    // to this card, independent of a larger editor such as Extrude.
+    let pick_plane = app.shell.compact_account && matches!(d.kind, Kind::Sketch);
+    let drag_key = if pick_plane { "sc_compact_plane_picker" } else { side.dialog_offset_key() };
+    let top = if pick_plane { vp.center().y + t.space_24 * 2.0 } else { top };
     let moved = crate::frame::dock_offset(ctx, drag_key);
     let docked = egui::pos2(side.anchor_x(placement), top);
     let drag_bounds = crate::shell::tool_drag_rect(app, vp);

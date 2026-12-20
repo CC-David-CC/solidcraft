@@ -454,7 +454,8 @@ pub(crate) fn enable_production(app: &mut crate::SolveApp) -> PanelResult<()> {
     let workspace = WorkspaceId::new(WORKSPACES[0].0)?;
     let defaults = crate::prefs::Prefs::default();
     let placement = if app.panel_layout_preferences.record.is_none() { &app.preferences } else { &defaults };
-    let layout = default_layout(app, placement, workspace.clone(), &registry)?;
+    let compact = app.shell.compact_account && app.panel_layout_preferences.record.is_none();
+    let layout = default_layout(app, placement, workspace.clone(), &registry, compact)?;
     let mut runtime = PanelRuntime::new(
         LayoutService::new(
             registry,
@@ -504,7 +505,7 @@ pub(crate) fn enable_production(app: &mut crate::SolveApp) -> PanelResult<()> {
     let mut catalogue = commands::InMemoryCatalogue::default();
     for (id, name, suffix) in WORKSPACES {
         let workspace = WorkspaceId::new(id)?;
-        let layout = default_layout(app, &defaults, workspace.clone(), integration.runtime().layout().registry())?;
+        let layout = default_layout(app, &defaults, workspace.clone(), integration.runtime().layout().registry(), false)?;
         catalogue.register_builtin(name, &LayoutEnvelope::new(layout), integration.runtime().layout().registry())?;
         catalogue.register_workspace(commands::WorkspaceDescriptor {
             id: workspace,
@@ -1066,7 +1067,13 @@ fn registry() -> PanelResult<PanelRegistry> {
     Ok(registry)
 }
 
-fn default_layout(app: &crate::SolveApp, placement: &crate::prefs::Prefs, workspace: WorkspaceId, registry: &PanelRegistry) -> PanelResult<Layout> {
+fn default_layout(
+    app: &crate::SolveApp,
+    placement: &crate::prefs::Prefs,
+    workspace: WorkspaceId,
+    registry: &PanelRegistry,
+    compact: bool,
+) -> PanelResult<Layout> {
     let mut layout = Layout::empty(workspace);
     let vertical = app.ui.show_timeline && placement.timeline_left;
     let stacked = vertical && placement.timeline_under_browser;
@@ -1077,8 +1084,12 @@ fn default_layout(app: &crate::SolveApp, placement: &crate::prefs::Prefs, worksp
         let requested_open = product != Product::Bom && product.visible(app);
         let kind = PanelKind::new(product.kind())?;
         let spec = registry.get(&kind)?;
-        let zone = product.default_zone(placement);
+        // Stack two independently expandable headers. Separate side columns
+        // would clip the palette even with the Browser folded.
+        let stacked_sketch = compact && product == Product::SketchOptions;
+        let zone = if stacked_sketch { Zone::Left } else { product.default_zone(placement) };
         let width = match product {
+            Product::SketchOptions if stacked_sketch => placement.browser_width,
             Product::Browser | Product::DrawingSheets => placement.browser_width,
             Product::DrawingInspector => placement.drawing_panel_width,
             Product::History if stacked => placement.browser_width,
@@ -1098,7 +1109,8 @@ fn default_layout(app: &crate::SolveApp, placement: &crate::prefs::Prefs, worksp
         let size = Size { width, height: spec.default_size.height };
         let section = SectionId::new(format!("panel-{}", product.id()))?;
         let location = SectionLocation::Dock { zone };
-        let column = zone.side().then(|| ColumnId(format!("panel-column-{}", product.column_owner(stacked).id())));
+        let owner = if stacked_sketch { Product::Browser } else { product.column_owner(stacked) };
+        let column = zone.side().then(|| ColumnId(format!("panel-column-{}", owner.id())));
         if requested_open
             && let Some(column) = &column
             && !layout.columns.iter().any(|existing| existing.id == *column)
@@ -1107,6 +1119,7 @@ fn default_layout(app: &crate::SolveApp, placement: &crate::prefs::Prefs, worksp
         }
         let collapsed = spec.collapsible_in(zone)
             && match product {
+                Product::Browser | Product::SketchOptions if compact => true,
                 Product::Browser if vertical => placement.timeline_left_browser_collapsed,
                 Product::Browser => placement.browser_collapsed,
                 Product::History => placement.timeline_collapsed,

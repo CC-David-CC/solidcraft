@@ -3749,6 +3749,7 @@ impl SolveApp {
 
     fn resolve_fit(&mut self, ctx: &egui::Context) {
         viewport::refresh_layout(self, ctx);
+        self.refit_account_on_resize();
         if self.fit_waits < Self::FIT_WAITS && render_workspace::wait_entry_fit_layout(self) {
             self.fit_waits += 1;
             ctx.request_repaint();
@@ -3796,6 +3797,9 @@ impl SolveApp {
                 // takes this as the camera it framed from the outlines, so the framing it does
                 // when the last body is ready isn't mistaken for the user having moved the view.
                 open_meshing::note_framed(self);
+                if !want.is_empty() {
+                    self.remember_account_fit();
+                }
             }
             ctx.request_repaint();
         }
@@ -3978,6 +3982,7 @@ impl SolveApp {
 
     /// Stop any view animation where it is (the user took over the camera).
     pub fn cancel_view_animation(&mut self) {
+        self.shell.account_fit = None;
         render_workspace::cancel_entry_fit(self);
         self.pending_fit = None;
         self.cam_anim = None;
@@ -4016,6 +4021,7 @@ impl SolveApp {
         // Shortcuts run here, before `ui` installs the language scope: a tool started by its
         // key must build its translated hint in the user's language, not in English.
         let _language = solidcraft_ui_text::scope(&self.preferences.language);
+        self.shell.compact_account = self.account_design.is_some() && shell::compact_width(ctx.content_rect().width());
         panel_runtime::tick_app(self, ctx);
         render_ui::focus_shortcut(self, ctx);
         // Sleep/wake often skips frames without a device-lost signal; refresh egui GPU textures

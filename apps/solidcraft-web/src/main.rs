@@ -385,6 +385,7 @@ mod web {
         full_url: Option<String>,
         api: Option<Api>,
         account: Option<AccountView>,
+        account_loading: Option<web_sys::Element>,
         files: Rc<Files>,
         /// When the last autosave was (seconds), and the revision it holds (none stored: `None`).
         autosaved_at: f64,
@@ -1270,6 +1271,14 @@ mod web {
             }
             self.app.ui(ui);
             self.app.retain_view_pictures(frame.wgpu_render_state());
+            // The account host has already verified and opened the requested
+            // design. Uncover it on the first visible frame, without the intro hold.
+            if !ui.ctx().will_discard()
+                && self.app.viewport.rect.is_some_and(|r| r.is_positive() && r.is_finite())
+                && let Some(el) = self.account_loading.take()
+            {
+                el.remove();
+            }
             let ctx = ui.ctx().clone();
             if self.launch.persists() {
                 self.file_panel(&ctx);
@@ -1399,6 +1408,7 @@ mod web {
                 (Session::default(), None)
             };
             let app_port = port.clone();
+            let account_loading = port.as_ref().and_then(|_| document.get_element_by_id(LOADING_ID));
             // The window's pass (egui's) has no depth buffer: the scene has its own
             // (`install_viewport`).
             let mut options = eframe::WebOptions { depth_buffer: 0, ..Default::default() };
@@ -1527,6 +1537,7 @@ mod web {
                             full_url,
                             api,
                             account,
+                            account_loading,
                             files,
                             autosaved_at: f64::NEG_INFINITY,
                             autosaved: None,
@@ -1575,6 +1586,7 @@ mod web {
             }
             if let Some(el) = document.get_element_by_id(LOADING_ID) {
                 match result {
+                    Ok(()) if port.is_some() => {}
                     Ok(()) => dismiss_loading(el),
                     Err(e) => {
                         el.set_inner_html(&format!("<p>SolidCraft failed to start: {e:?}</p><p>A browser with WebGPU or WebGL2 is required.</p>"))
