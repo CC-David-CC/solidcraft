@@ -12,16 +12,35 @@ reopened the saved parts. The two turns used 20 requests including the title and
 
 ## Linux desktop with QCodex
 
-The native server listed **23 tools**. A Linux window opened on demand. The native check measured 32,000 and 40,000 mm³.
-Install matching `solidcraft` and `solidcraft-cli` binaries and configure the `solidcraft` MCP
-server in your QCodex profile. Use `solidcraft-cli mcp --when-closed launch` as the command
-in a graphical session. Use `--allow-path` with `--require-allow-path` for a dedicated project directory.
-See the [native MCP guide](mcp.md) for file access and connection options.
+The Linux server advertised **23 tools**. To edit a file, tell the launcher which project
+folder it can use. Install matching `solidcraft` and `solidcraft-cli` binaries side by side.
+For example, create a folder and use the following command and arguments in a graphical
+QCodex session. Replace `/absolute/path/to` with the actual installation directory. If your
+client stores the arguments in a configuration file, supply absolute paths there.
 
-Closing the window ends its session. Restart the server to choose a different design. This branch also tests the closed-app launch option and control channel.
-The controlled window skips the startup update prompt. Manual update checks remain available.
-The desktop tests used the native QCodex app server with scripted calls. They do not establish
-that a model will select every listed tool.
+```sh
+project="$HOME/Documents/ArtCraft/Agents/SolidCraft"
+mkdir -p "$project"
+/absolute/path/to/solidcraft-cli mcp --when-closed launch --allow-path "$project" --require-allow-path
+```
+
+The first design operation opens or attaches to a window. In the Linux test, a full path
+in the prompt alone did not give the server access to the plate. The explicit folder
+grant did. See the [native MCP guide](mcp.md) for scope and connection options.
+
+### What happened in the desktop tests
+
+* QCodex 0.179.0 with Qwen4 on R730 opened an 80 × 50 × 8 mm plate. The model first
+  passed `set_parameter` to the engine dispatcher. It used the dedicated
+  `mcp__solidcraft__set_parameter` tool after the error, then saved and reopened the
+  10 mm copy. A separate check confirmed both volumes and the unchanged original.
+* The first launcher also closed the window when the QCodex client exited. In a separate
+  scripted test of the Linux fix, client one left the change unsaved and disconnected.
+  A second QCodex app server attached to the same window, measured 40,000 mm³, undid
+  to 32,000 mm³, redid to 40,000 mm³ and saved a copy. The editor stayed visible after
+  both clients exited. This check used Ubuntu 26.04, Xvfb and software Vulkan.
+* Closing the editor ends its session. The controlled window skips the startup update
+  prompt. Manual update checks remain available.
 
 ## Make and measure two parts
 

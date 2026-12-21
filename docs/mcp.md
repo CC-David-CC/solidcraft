@@ -49,7 +49,10 @@ With `--when-closed launch`, discovery stays quiet. The first design operation c
 running app or starts the `solidcraft` executable beside `solidcraft-cli` with an ephemeral
 loopback control port. A launch failure returns an error and leaves the design unchanged.
 An attached server stays bound to that window. If you close the window, start a new server
-before working on another design. The desktop window can stay open when the server exits.
+before working on another design. On Linux the launcher gives a new desktop window its own
+process group. Ending the QCodex session leaves that window open, including unsaved edits.
+A new session under the same profile can attach to it while the control channel is available.
+Closing the window or ending the graphical login can still lose unsaved work. Save before you leave.
 Automatic update checks wait while the control channel is in use. You can check manually from Help.
 
 ### The app listens when turned on

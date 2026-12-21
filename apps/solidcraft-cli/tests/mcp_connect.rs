@@ -154,6 +154,62 @@ fn desktop_mode_lists_tools_without_the_gui_and_cannot_edit_an_invisible_copy() 
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+// Linux MCP clients close the server's process group when a session ends. A
+// desktop window must belong to the user after that, including unsaved work.
+#[cfg(target_os = "linux")]
+#[test]
+fn launched_desktop_has_its_own_process_group() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("solidcraft-desktop-group-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let cli = dir.join("only-cli");
+    let src = env!("CARGO_BIN_EXE_solidcraft-cli");
+    if std::fs::hard_link(src, &cli).is_err() {
+        std::fs::copy(src, &cli).unwrap();
+    }
+    // A local stand-in instead of a display or a real control server. The
+    // launcher waits for this child to exit before it reports the failure.
+    let app = dir.join("solidcraft");
+    std::fs::write(
+        &app,
+        "#!/bin/sh\nread -r pid name state parent group rest < /proc/self/stat\nprintf '%s %s\\n' \"$pid\" \"$group\" > group.txt\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut child = Command::new(&cli)
+        .current_dir(&dir)
+        .args(["mcp", "--when-closed", "launch"])
+        .env("SOLIDCRAFT_CONTROL_DIR", dir.join("control"))
+        .env_remove("SOLIDCRAFT_CONTROL_TOKEN")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    for (id, method, params) in [
+        (1, "initialize", json!({"protocolVersion":"2025-06-18","clientInfo":{"name":"lifetime-test","version":"1"},"capabilities":{}})),
+        (2, "tools/call", json!({"name":"new_design","arguments":{"name":"Plate"}})),
+    ] {
+        writeln!(input, "{}", json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})).unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        let response: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(response["id"], id);
+        if id == 2 {
+            assert_eq!(response["result"]["isError"], true, "{response}");
+        }
+    }
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    let ids = std::fs::read_to_string(dir.join("group.txt")).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let ids: Vec<u32> = ids.split_whitespace().map(|id| id.parse().unwrap()).collect();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(ids[0], ids[1], "The desktop must lead its own process group");
+}
+
 #[test]
 fn mcp_connect_without_a_port_is_refused_at_start() {
     for addr in ["localhost", "127.0.0.1:0"] {

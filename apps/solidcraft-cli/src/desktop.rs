@@ -40,7 +40,12 @@ impl Desktop {
         if self.starting.is_none() {
             let cli = std::env::current_exe().map_err(|e| format!("Cannot locate solidcraft-cli: {e}"))?;
             let app = cli.with_file_name(format!("solidcraft{}", std::env::consts::EXE_SUFFIX));
-            let child = Command::new(app)
+            let mut command = Command::new(app);
+            // Linux MCP clients such as QCodex stop the server's process group at
+            // disconnect. The user's editor can hold unsaved work past that point.
+            #[cfg(target_os = "linux")]
+            std::os::unix::process::CommandExt::process_group(&mut command, 0);
+            let child = command
                 .args(["--control", "0"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
