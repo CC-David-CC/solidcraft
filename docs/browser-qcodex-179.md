@@ -42,6 +42,19 @@ grant did. See the [native MCP guide](mcp.md) for scope and connection options.
 * Closing the editor ends its session. The controlled window skips the startup update
   prompt. Manual update checks remain available.
 
+### Rechecking the fixed launcher with a model
+
+On 21 December 2026 we tested native QCodex 0.179.0 with Qwen4 on R730 in an isolated
+Linux profile. The model used only SolidCraft tools. The app window stayed open after the turn.
+The window appeared after 145.10 seconds and the task took 448.39 seconds, including
+generation and the final reply. These are measurements of one test. See the [tested source](https://github.com/CC-David-CC/solidcraft/tree/9bb405edca9dc210dfd81ddcc98d76d1aa9d46b4)
+and the [five-editor comparison](https://github.com/CC-David-CC/WebOS/blob/ea67331656c7a2cb06c04cb483dbb44394aac1d7/docs/QCODEX-EDITOR-RELEASES.md#linux-desktop-checks-with-qcodex).
+
+A second model run used the fixed launcher. QCodex retried `open` after passing options
+for another file type. Nine calls completed, including `mcp__solidcraft__save`. The original
+plate kept its digest. The saved copy contained a `10 mm` extrusion. An independent
+rebuild without cached geometry confirmed volumes of 32,000 and 40,000 mm³.
+
 ## Make and measure two parts
 
 1. In a blank design, choose **New Sketch → XY**. On a narrow screen, tap the exposed XY region.
