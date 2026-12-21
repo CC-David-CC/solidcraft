@@ -742,6 +742,8 @@ pub fn tick(app: &mut SolveApp, ctx: &egui::Context) {
     let launch = !app.updater.launch_checked;
     if app.updater.job.is_none()
         && app.updater.rx.is_none()
+        // Avoid automatic notifications while a desktop agent shares the design. Help still works.
+        && (app.policy.mandatory.check_for_updates == Some(true) || matches!(app.control_switch.status(), crate::control_switch::Status::Off))
         && crate::policy::check_updates(app)
         && app.preferences.update.due(now, launch)
         && available(app)

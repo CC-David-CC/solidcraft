@@ -91,6 +91,70 @@ fn mcp_connect_serves_before_the_app_runs_and_reaches_it_once_it_does() {
 }
 
 #[test]
+fn desktop_mode_rejects_ambiguous_backends_and_missing_mode() {
+    for args in [
+        &["--when-closed"][..],
+        &["--when-closed", "anything"],
+        &["--when-closed", "launch", "--when-closed", "launch"],
+        &["--when-closed", "launch", "--headless"],
+        &["--in", "example.sc", "--when-closed", "launch"],
+        &["--connect", "127.0.0.1:1234", "--when-closed", "launch"],
+        &["--when-closed", "launch", "--render-gpu"],
+        &["--when-closed", "launch", "--token", "unused"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_solidcraft-cli")).arg("mcp").args(args).stdin(Stdio::null()).output().unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--when-closed"));
+    }
+}
+
+#[test]
+fn desktop_mode_lists_tools_without_the_gui_and_cannot_edit_an_invisible_copy() {
+    // Move only the CLI to a fresh directory with an empty discovery directory.
+    let dir = std::env::temp_dir().join(format!("solidcraft-on-demand-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let cli = dir.join(format!("only-cli{}", std::env::consts::EXE_SUFFIX));
+    let src = env!("CARGO_BIN_EXE_solidcraft-cli");
+    if std::fs::hard_link(src, &cli).is_err() {
+        std::fs::copy(src, &cli).unwrap();
+    }
+    let mut child = Command::new(&cli)
+        .args(["mcp", "--when-closed", "launch"])
+        .env("SOLIDCRAFT_CONTROL_DIR", dir.join("control"))
+        .env_remove("SOLIDCRAFT_CONTROL_TOKEN")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    for (id, method, params) in [
+        (1, "initialize", json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}})),
+        (2, "tools/list", json!({})),
+        (3, "tools/call", json!({"name":"new_design","arguments":{"name":"Invisible"}})),
+    ] {
+        writeln!(input, "{}", json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})).unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        let response: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(response["id"], id);
+        let result = &response["result"];
+        match id {
+            2 => assert!(result["tools"].as_array().is_some_and(|items| items.iter().any(|i| i["name"] == "new_design"))),
+            3 => {
+                assert_eq!(result["isError"], true, "{response}");
+                assert!(result.to_string().contains("Cannot start SolidCraft"), "{response}");
+            }
+            _ => assert!(result.is_object()),
+        }
+    }
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn mcp_connect_without_a_port_is_refused_at_start() {
     for addr in ["localhost", "127.0.0.1:0"] {
         let output = Command::new(env!("CARGO_BIN_EXE_solidcraft-cli")).args(["mcp", "--connect", addr]).stdin(Stdio::null()).output().unwrap();

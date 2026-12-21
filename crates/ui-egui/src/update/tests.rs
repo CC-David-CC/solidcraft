@@ -357,6 +357,23 @@ fn a_new_launch_checks_even_when_the_last_check_was_today() {
 }
 
 #[test]
+fn a_shared_window_waits_for_a_manual_update_check() {
+    let dir = scratch();
+    let (feed, version) = next_release_feed(&dir.0);
+    let mut h = crate::scenario::Harness::new();
+    h.app.updater.feed = Some(feed);
+    let starter = Box::new(|_| Ok(crate::control_switch::Started { port: 7123, requests: std::sync::mpsc::channel().1, stop: Box::new(|| ()) }));
+    crate::control_switch::launch(&mut h.app, starter, Some(7123));
+    h.frames(4);
+    assert!(!h.app.updater.launch_checked);
+    assert_eq!(h.app.updater.status, Status::Idle);
+    let ctx = h.ctx.clone();
+    check_now(&mut h.app, &ctx);
+    wait_for_check(&mut h);
+    assert_eq!(h.app.updater.release.as_ref().map(|r| r.version().to_string()), Some(version));
+}
+
+#[test]
 fn turning_off_automatic_checks_stops_the_launch_check() {
     let dir = scratch();
     let (feed, _) = next_release_feed(&dir.0);

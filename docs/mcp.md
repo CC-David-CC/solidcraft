@@ -28,6 +28,9 @@ solidcraft-cli mcp --in part.sc
 solidcraft &
 solidcraft-cli mcp          # finds the running app; headless when none runs (--headless forces that)
 
+# In an interactive desktop session, open the installed GUI on the first design operation.
+solidcraft-cli mcp --when-closed launch
+
 # A fixed port, or a second app: name it.
 solidcraft --control 7878 &
 solidcraft-cli mcp --connect 127.0.0.1:7878
@@ -41,6 +44,13 @@ automatic discovery starts a headless session, the engine answers; connected, th
 Picking screenshot `pixels` requires a connection to the running SolidCraft app; `frame:
 "model"` chooses the pixels of a rendered model image and does not enable headless pixel picks.
 See `ui.pick` in the [control protocol](control-protocol.md) for pixel and ray parameters.
+
+With `--when-closed launch`, discovery stays quiet. The first design operation connects to the
+running app or starts the `solidcraft` executable beside `solidcraft-cli` with an ephemeral
+loopback control port. A launch failure returns an error and leaves the design unchanged.
+An attached server stays bound to that window. If you close the window, start a new server
+before working on another design. The desktop window can stay open when the server exits.
+Automatic update checks wait while the control channel is in use. You can check manually from Help.
 
 ### The app listens when turned on
 

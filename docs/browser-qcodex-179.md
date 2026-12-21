@@ -1,7 +1,27 @@
 # Model a plate with SolidCraft and browser QCodex 0.179
 
-**20 December 2026 · Isolated browser review.** Eight SolidCraft functions are in the 274-function
-review catalog. The signed `e0108600` profile offered 28 app functions and excluded SolidCraft.
+**21 December 2026 · Browser QCodex 0.179.0 · [ksu.codes](https://ksu.codes/)**
+
+Viewer `44d8252d` offered 8 functions under `mcp__solidcraft`. The five-editor profile
+offered 236 app functions across eight namespaces. Its terminal tools are counted separately.
+The signed checks used Qwen4 on R730 and disposable files. Costs describe individual runs.
+
+A signed chat made an 80 × 50 × 8 mm plate and saved a 10 mm thick copy.
+Both heights, the two volumes and the unchanged original were checked. A fresh browser
+reopened the saved parts. The two turns used 20 requests including the title and settled at 27,314 CC. The browser exposes a subset of the desktop operations.
+
+## Linux desktop with QCodex
+
+The native server listed **23 tools**. A Linux window opened on demand. The native check measured 32,000 and 40,000 mm³.
+Install matching `solidcraft` and `solidcraft-cli` binaries and configure the `solidcraft` MCP
+server in your QCodex profile. Use `solidcraft-cli mcp --when-closed launch` as the command
+in a graphical session. Use `--allow-path` with `--require-allow-path` for a dedicated project directory.
+See the [native MCP guide](mcp.md) for file access and connection options.
+
+Closing the window ends its session. Restart the server to choose a different design. This branch also tests the closed-app launch option and control channel.
+The controlled window skips the startup update prompt. Manual update checks remain available.
+The desktop tests used the native QCodex app server with scripted calls. They do not establish
+that a model will select every listed tool.
 
 ## Make and measure two parts
 
@@ -20,7 +40,7 @@ review catalog. The signed `e0108600` profile offered 28 app functions and exclu
 | `Plate.sc` | 80 × 50 × 8 mm | 32,000 mm³ |
 | `Thick.sc` | 80 × 50 × 10 mm | 40,000 mm³ |
 
-In the review build, start a signed-in QCodex session with no editor linked and choose two unused
+On the site, start a signed-in QCodex session with no editor linked and choose two unused
 filenames.
 
 > Create an 80 × 50 mm XY rectangle, extrude it 8 mm, show front and isometric views and measure
@@ -69,5 +89,7 @@ scripted checks reopened both parts. In a separate scripted ARM64 run the editor
 10 mm edit after the user entered 11 mm. Their manually saved copy reopened at 44,000 mm³ and the 8
 mm original stayed intact.
 
-The tests used temporary storage. Physical phones, NVIDIA WebGPU, a live model, production account
-storage and charges remain unverified.
+The isolated checks used temporary storage. Physical phones and NVIDIA WebGPU still
+need verification. The desktop launch checks passed. The full desktop workspace also has
+unrelated failures in existing action, naming, quarantine and compact layout tests that
+reproduce on the parent revision.
