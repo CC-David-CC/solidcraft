@@ -45,7 +45,7 @@ pub struct Watch {
 /// The commands that take the session's selection, in toolbar order: constraints with the
 /// parameters it gives them, other commands to start as from the toolbar.
 pub(crate) fn fitting(app: &SolveApp) -> Vec<Item> {
-    if app.session.selection.is_empty() {
+    if !app.session.has_selection() {
         return Vec::new();
     }
     solidcraft_engine::command_specs()
@@ -121,7 +121,7 @@ pub(crate) fn watch(app: &mut SolveApp, ctx: &egui::Context) {
 
 /// The preference is on and nothing else has the pointer: no menu, tool or dialog.
 fn after_selection_ready(app: &SolveApp) -> bool {
-    app.preferences.quick_menu_after_selection && app.viewport.context_menu.is_none() && app.tool.is_none() && app.dialog.is_none()
+    app.preferences.navigation.quick_menu_after_selection && app.viewport.context_menu.is_none() && app.tool.is_none() && app.dialog.is_none()
 }
 
 #[cfg(test)]

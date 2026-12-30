@@ -49,7 +49,8 @@ pub(crate) fn service(ctx: &egui::Context, window: &Window) -> ComputeFillet {
     Box::new(move |bytes, params, reply| {
         let options = WorkerOptions::new();
         options.set_type(WorkerType::Module);
-        let worker = Worker::new_with_options("./fillet-worker.mjs", &options).map_err(|error| format!("Could not start the fillet worker: {error:?}"))?;
+        let worker =
+            Worker::new_with_options("./fillet-worker.mjs", &options).map_err(|error| format!("Could not start the fillet worker: {error:?}"))?;
         let result = Rc::new(RefCell::new(Some(reply)));
         let receive = Closure::<dyn FnMut(MessageEvent)>::new({
             let (result, wake) = (result.clone(), ctx.clone());
@@ -94,7 +95,9 @@ pub(crate) fn service(ctx: &egui::Context, window: &Window) -> ComputeFillet {
             }
         };
         if let Err(error) = timer.and_then(|_| {
-            worker.post_message_with_transfer(request.as_ref(), transfer.as_ref()).map_err(|error| format!("Could not send the model to the fillet worker: {error:?}"))
+            worker
+                .post_message_with_transfer(request.as_ref(), transfer.as_ref())
+                .map_err(|error| format!("Could not send the model to the fillet worker: {error:?}"))
         }) {
             stop();
             return Err(error);

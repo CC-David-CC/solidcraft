@@ -51,7 +51,7 @@ impl GroundAo {
             return false;
         }
         let cam = solidcraft_viewport::Camera { up: self.up, ..Default::default() };
-        cam.to_frame(solidcore_record::Vec3::new(f64::from(back[0]), f64::from(back[1]), f64::from(back[2]))).z > 0.0
+        cam.to_frame(cad_values::Vec3::new(f64::from(back[0]), f64::from(back[1]), f64::from(back[2]))).z > 0.0
     }
 
     pub fn new(bounds: solidcraft_viewport::vec::Bounds, height: f64, up: solidcraft_viewport::UpAxis, radius: f32) -> Option<Self> {
@@ -69,7 +69,7 @@ impl GroundAo {
 
     /// Cover the preview plus the current frame's sampling margin. Invalid radii draw nothing.
     pub fn vertices_with_radius(&self, preview: Option<solidcraft_viewport::vec::Bounds>, radius: f32) -> Vec<u8> {
-        use solidcore_record::Vec3;
+        use cad_values::Vec3;
         if !radius.is_finite() || radius <= 0.0 {
             return Vec::new();
         }
@@ -133,7 +133,10 @@ fn maps(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, size: [u32; 2]) -
             .create_view(&Default::default())
     };
     let drawn_and_read = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-    let depth = view("sc_ao_depth", wgpu::TextureFormat::Depth32Float, wgpu::TextureUsages::RENDER_ATTACHMENT);
+    // Never read, but wgpu makes a depth buffer that is only drawn to a renderbuffer on OpenGL, and
+    // some drivers keep it attached when the scene's depth texture takes its place: the view then
+    // stays empty (#39089).
+    let depth = view("sc_ao_depth", wgpu::TextureFormat::Depth32Float, drawn_and_read);
     let values = view("sc_ao_values", wgpu::TextureFormat::R32Uint, drawn_and_read);
     let normals = view("sc_ao_normals", NORMAL_FORMAT, drawn_and_read);
     let raw = view("sc_ao_raw", TERM_FORMAT, drawn_and_read);
@@ -238,7 +241,7 @@ impl Resources {
         let evaluated = [Some(planned_layout()), Some(color_layout())];
         let placed = [Some(shared_layout()), Some(instance_layout())];
         let target = |format| [Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::RED })];
-        let depth_and_normal = prepass_targets(cfg!(target_arch = "wasm32") && device.adapter_info().backend == wgpu::Backend::Gl);
+        let depth_and_normal = prepass_targets();
         let opaque = |label, layout: &wgpu::PipelineLayout, fragment: &str, depth_write_enabled, compare| {
             let pipeline = |source: TriSource| {
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -386,14 +389,13 @@ impl Resources {
     }
 }
 
-// WebGL2 can require a single colour mask for all attachments, even with
-// blending off. R32Uint only stores red, so ALL writes the very same depth bits.
-fn prepass_targets(webgl: bool) -> [Option<wgpu::ColorTargetState>; 2] {
-    let depth_mask = if webgl { wgpu::ColorWrites::ALL } else { wgpu::ColorWrites::RED };
-    [
-        Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::R32Uint, blend: None, write_mask: depth_mask }),
-        Some(wgpu::ColorTargetState { format: NORMAL_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL }),
-    ]
+/// The prepass's two targets: its depth (as bits) and its normal. Both have the same write mask
+/// and no blend. OpenGL below 4.0 has one write mask and one blend for all of a pipeline's targets
+/// (NVIDIA's Linux driver gives wgpu OpenGL 3.3), and wgpu refuses a pipeline whose targets differ
+/// there. `R32Uint` has the red channel alone, so writing every channel writes the same values.
+fn prepass_targets() -> [Option<wgpu::ColorTargetState>; 2] {
+    let target = |format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL });
+    [target(wgpu::TextureFormat::R32Uint), target(NORMAL_FORMAT)]
 }
 
 fn target_size(enabled: bool, pixels: [f32; 2], device_limit: u32) -> [u32; 2] {
@@ -408,23 +410,20 @@ fn target_size(enabled: bool, pixels: [f32; 2], device_limit: u32) -> [u32; 2] {
 
 #[cfg(test)]
 mod tests {
-    use super::{GroundAo, target_size};
+    use super::{GroundAo, prepass_targets, target_size};
 
+    /// OpenGL below 4.0 cannot give a pipeline's targets different write masks or blends, and
+    /// wgpu refuses such a pipeline there, as on NVIDIA's Linux driver (OpenGL 3.3).
     #[test]
-    fn webgl_ao_prepass_needs_no_independent_blend() {
-        for webgl in [false, true] {
-            let [depth, normal] = super::prepass_targets(webgl).map(Option::unwrap);
-            assert_eq!(depth.format, wgpu::TextureFormat::R32Uint);
-            assert_eq!(normal.format, wgpu::TextureFormat::Rgba8Unorm);
-            assert!(depth.blend.is_none() && normal.blend.is_none());
-            assert_eq!(normal.write_mask, wgpu::ColorWrites::ALL);
-            assert_eq!(depth.write_mask, if webgl { normal.write_mask } else { wgpu::ColorWrites::RED });
-        }
+    fn the_prepass_targets_share_one_write_mask_and_blend() {
+        let [depth, normal] = prepass_targets().map(|target| target.expect("the prepass has two targets"));
+        assert_eq!(depth.write_mask, normal.write_mask);
+        assert_eq!(depth.blend, normal.blend);
     }
 
     #[test]
     fn receiver_visibility_follows_the_camera_side_in_both_up_axes() {
-        use solidcore_record::Vec3;
+        use cad_values::Vec3;
         let bounds = solidcraft_viewport::vec::Bounds { min: Vec3::ZERO, max: Vec3::new(3.0, 4.0, 12.0) };
         for up in [solidcraft_viewport::UpAxis::Y, solidcraft_viewport::UpAxis::Z] {
             let cam = solidcraft_viewport::Camera { up, ..Default::default() };
@@ -438,7 +437,7 @@ mod tests {
 
     #[test]
     fn a_growing_preview_keeps_the_current_sampling_margin_at_the_fixed_ground_height() {
-        use solidcore_record::Vec3;
+        use cad_values::Vec3;
         use solidcraft_viewport::vec::Bounds;
         let bounds = Bounds { min: Vec3::ZERO, max: Vec3::new(3.0, 4.0, 12.0) };
         let ground = GroundAo::new(bounds, -0.014, solidcraft_viewport::UpAxis::Z, 1.0).unwrap();

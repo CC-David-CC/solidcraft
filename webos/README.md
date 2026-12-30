@@ -1,14 +1,16 @@
 # SolidCraft account MCP
 
-Use the matching WebOS and webos-qcodex review sources on
-`webos/browser-179-solidcraft`. The WebOS host supplies the signed-in
+This downstream integration brings the WebOS account editor to SolidCraft 0.77.0.
+Use the viewer files and QCodex application pinned in the target WebOS release.
+The WebOS host supplies the signed-in
 window, Files and the local editor bridge. Browser actions run in that
 window. The model provider receives a tool declaration and tool results.
 No desktop control socket or API key belongs in this component.
 
 ## Build and check
 
-Run from the repository root with Rust 1.99.1 and at least 3 GiB available. Limit concurrent work on shared machines. The private build used a Cargo home with `profile.dev.opt-level` and `profile.dev.package."*".opt-level` both set to zero. Cargo's test profile inherits these settings.
+Build with Rust 1.100.1 and wasm-bindgen 0.2.129. The geometry crates use several GiB each. Limit concurrent compilation on shared machines and build the desktop and browser targets separately. WebOS deploys an isolated account frame with usage statistics disabled. Its loader reads a compiled module, passes it to the workers and keeps the account catalog restricted to eight tools. The independent CLI exposes the full list with `--all-tools`.
+
 
 ```sh
 umask 077
@@ -18,7 +20,7 @@ mkdir -p "$CARGO_TARGET_DIR/solidcraft"
 export SOLIDCRAFT_TOOLS="$CARGO_TARGET_DIR/solidcraft/mcp-tools.json"
 cargo test --locked -p solidcraft-mcp --lib webos
 cargo run --locked -p solidcraft-mcp --example webos_tools > "$SOLIDCRAFT_TOOLS"
-cargo check --locked -p solidcraft-web --target wasm32-unknown-unknown
+cargo check --locked -p solidcraft-web --target wasm32-unknown-unknown --no-default-features --features profile,mesh-convert,cadir,solidcore
 # WEBOS points to the matching WebOS checkout with qcodex populated.
 export CRAFT_CHAT="$WEBOS/assembly/viewer/craft-chat.mjs"
 export CRAFT_STORAGE="$WEBOS/assembly/viewer/craft-account-storage.mjs"
@@ -27,8 +29,8 @@ node --test webos/chat-editor.test.mjs
 ```
 
 The three host tests need the viewer sources, terminal and generated registry.
-Check that none were skipped. Serve the generated UTF-8 array at
-`solidcraft/mcp-tools.json`. Package the adapter with the matching account
+Check that none were skipped. Compare the generated UTF-8 array with the signed registry at
+`solidcraft/mcp-tools.json`. Keep the signed registry unchanged in a viewer-only update. Package the adapter with the matching account
 WASM and loader.
 
 ## Scope and discovery
