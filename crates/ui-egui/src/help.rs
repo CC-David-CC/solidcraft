@@ -342,7 +342,7 @@ fn workspace_guide(app: &mut SolveApp, ctx: &egui::Context) {
         return;
     }
     static GUIDE: std::sync::LazyLock<Vec<crate::update::Block>> = std::sync::LazyLock::new(|| {
-        let chapter = include_str!("../../../docs/book/src/guide/design-approach.md");
+        let chapter = include_str!(concat!(env!("OUT_DIR"), "/package-inputs/docs/book/src/guide/design-approach.md"));
         let modeling = chapter.split("## Finding help").next().unwrap_or(chapter);
         crate::update::parse_markdown(modeling)
     });
