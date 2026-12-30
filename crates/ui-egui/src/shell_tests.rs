@@ -2310,7 +2310,7 @@ fn account_window(width: u32) -> Harness {
     // after sizing the frame, exactly as on a first visit from WebOS.
     let mut h = Harness::new();
     h.call("ui.resize", json!({"width":width,"height":800}));
-    h.app = SolveApp::new(Default::default(), Default::default());
+    *h.app = SolveApp::new(Default::default(), Default::default());
     h.app.account_design = Some(Box::new(|_| Ok(())));
     h.app.embed_editor = true;
     h.frames(6);
@@ -2334,7 +2334,7 @@ fn compact_account_first_visit_leaves_the_plane_and_sketch_accessible() {
     h.step(&json!({"click":{"handle":"button:sketch.create"}})).unwrap();
     h.frames(4);
     let viewport = h.app.viewport.rect.unwrap();
-    let origin = crate::viewport::projection(&h.app, viewport).to_screen(solidcore_record::Vec3::ZERO).unwrap();
+    let origin = crate::viewport::projection(&h.app, viewport).to_screen(cad_values::Vec3::ZERO).unwrap();
     let picker = rect_of("dialog:window").unwrap();
     assert!(picker.top() > origin.y && viewport.contains_rect(picker), "{picker:?} vs {origin:?}");
     h.step(&json!({"key":"Escape"})).unwrap();
@@ -2363,7 +2363,7 @@ fn compact_account_view_fits_all_plate_corners_until_manual_navigation() {
         for x in [bounds.min.x, bounds.max.x] {
             for y in [bounds.min.y, bounds.max.y] {
                 for z in [bounds.min.z, bounds.max.z] {
-                    let p = projection.to_screen(solidcore_record::Vec3::new(x, y, z)).unwrap();
+                    let p = projection.to_screen(cad_values::Vec3::new(x, y, z)).unwrap();
                     assert!(viewport.contains(p) && !covered(&h.app, p), "hidden corner {p:?}");
                 }
             }
