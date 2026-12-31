@@ -722,6 +722,14 @@ fn a_recorded_feature_that_does_not_fit_is_refused_and_changes_nothing() {
         ),
         ("bad input names", with(&extrude, &["feature", "param_names"], json!([1, 2]))),
         ("unknown type", json!({"feature": {"type": "warp_drive"}})),
+        (
+            "a finalized format number cannot make an unknown command feature a placeholder",
+            json!({"format": solidcraft_doc::format::format_string(solidcraft_doc::format::FORMAT), "feature": {"type": "warp_drive"}}),
+        ),
+        (
+            "a future file header cannot relax command validation",
+            json!({"format": solidcraft_doc::format::format_string(solidcraft_doc::format::FORMAT + 1), "feature": {"type": "warp_drive"}}),
+        ),
         ("huge number", json!({"feature": {"type": "box", "length": "1", "width": "1", "height": "1", "corner": [1e300, 0, 0]}})),
         ("unknown component", json!({"feature": {"type": "box", "length": "1", "width": "1", "height": "1", "component": 9}})),
         ("not an object", json!({"feature": [1, 2, 3]})),

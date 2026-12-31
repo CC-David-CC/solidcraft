@@ -354,6 +354,15 @@ fn recorded_feature(cmd: &str, raw: &Map<String, Value>, format: &RecordedFormat
     // Only an upgrade reads them: a step at this build's format keeps its parameters as it gave them.
     let brought = if format.upgrades { serde_json::to_value(params).map_err(|e| bad(cmd, e.to_string()))? } else { json!([]) };
     let mut design = format.header.clone();
+    // This temporary design validates a command, not a file from a later release.
+    // At our format, say exactly which changes we know. Otherwise a missing
+    // pending list can turn a malformed step into a future-file placeholder.
+    if format.version == solidcraft_doc::format::FORMAT && format.applied.is_none() {
+        let changes = solidcraft_doc::format::pending_names();
+        if !changes.is_empty() {
+            design.insert("format_pending".into(), json!(changes));
+        }
+    }
     design.extend([("name".into(), json!("")), ("params".into(), brought), ("features".into(), json!([Value::Object(raw)]))]);
     let design = Value::Object(design);
     let mut d = Document::from_json(&design.to_string()).map_err(|e| bad(cmd, format!("invalid feature: {e}")))?;
