@@ -2349,7 +2349,8 @@ fn compact_account_first_visit_leaves_the_plane_and_sketch_accessible() {
     h.frames(4);
     let viewport = h.app.viewport.rect.unwrap();
     let origin = crate::viewport::projection(&h.app, viewport).to_screen(cad_values::Vec3::ZERO).unwrap();
-    let picker = rect_of("dialog:window").unwrap();
+    assert!(matches!(h.app.dialog.as_ref().map(|dialog| &dialog.kind), Some(crate::dialogs::Kind::Sketch)));
+    let picker = rect_of("dialog:outer").expect("New Sketch shows its plane picker");
     assert!(picker.top() > origin.y && viewport.contains_rect(picker), "{picker:?} vs {origin:?}");
     h.step(&json!({"key":"Escape"})).unwrap();
     h.app.run("sketch.create", json!({"plane":"XY"})).unwrap();
