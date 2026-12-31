@@ -6,6 +6,9 @@ const stale = () => { throw new DOMException('Document changed', 'AbortError'); 
 const requireLive = ok => { if (!ok) stale(); };
 const object = v => v && typeof v === 'object' && !Array.isArray(v);
 const decimal = v => typeof v === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(v);
+export const validDesignTitle = name => typeof name === 'string' && name.length > 0 && name === name.trim() &&
+  name !== '.' && name !== '..' && new TextEncoder().encode(name).length <= 240 &&
+  !/[\\/:\p{Cc}\p{Cs}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]/u.test(name);
 const pathOK = v => typeof v === 'string' && /\.sc$/i.test(v) &&
   new TextEncoder().encode(v).length <= 2048 && !/[\\:\x00-\x1f\x7f-\x9f]/.test(v) &&
   v.split('/').every(p => p && p !== '.' && p !== '..');
@@ -257,15 +260,22 @@ export function solidcraftServer(craftServer,tools,api) {
     const refuse = () => ({link:null,result:text('Check the linked SolidCraft design before continuing.',true)});
     if (name === 'open' || name === 'new_design') {
       const path = name === 'open' ? args.path : null;
-      if (before || link || (name === 'open' ? !pathOK(path) || Object.keys(args).length !== 1 : Object.keys(args).length))
+      const keys = Object.keys(args);
+      const title = name === 'new_design' && keys.length ? args.name : undefined;
+      const separate = name === 'new_design' && before?.app === 'solidcraft' &&
+        before.link && link === before.link && typeof api.newTab === 'function';
+      if ((!separate && (before || link)) || (name === 'open' ? !pathOK(path) || keys.length !== 1 :
+          keys.length && (keys.length !== 1 || keys[0] !== 'name' || !validDesignTitle(title))))
         return refuse();
       signal.throwIfAborted();
-      const opened = await api.open(path,signal);
+      const opened = separate ? await api.newTab(link,signal,title) : await api.open(path,signal,title);
       signal.throwIfAborted();
       const current = api.linked();
       if (!opened?.link || current?.app !== 'solidcraft' || current.link !== opened.link ||
           !opened.window || current.window !== opened.window || current.path !== path) return refuse();
-      return {link:current.link,result:text({path})};
+      if (separate && (current.link === before.link || current.window === before.window)) return refuse();
+      if (title !== undefined && opened.designName !== title) return refuse();
+      return {link:current.link,result:text(title === undefined ? {path} : {path,name:title})};
     }
     if (!link || before?.app !== 'solidcraft' || before.link !== link) return refuse();
     const reply = await api.call(link,name,args,signal);

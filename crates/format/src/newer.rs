@@ -119,6 +119,11 @@ impl NewerFile {
             Some(change) if format <= reads => {
                 format!("Saved by a newer {app} (format {format} with `{change}`, which this version doesn't know). If something's missing, update.")
             }
+            None if format == reads => {
+                format!(
+                    "Saved by a newer {app} with the final version of format {format}. This build knows only part of that format. If something's missing, update."
+                )
+            }
             _ => format!("Saved by a newer {app} (format {format}, this version reads up to {reads}). If something's missing, update."),
         }
     }

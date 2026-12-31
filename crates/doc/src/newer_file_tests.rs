@@ -378,3 +378,31 @@ fn an_unknown_equation_field_stays_with_its_curve_when_the_list_moves() {
         assert_eq!(later(&opened), [(second, Value::Null), (first, json!("in"))], "{others} other curves");
     }
 }
+
+/// A release may contain more changes than our pending list even when the
+/// format number is identical. A second save must also preserve the data.
+#[test]
+fn a_release_that_finalized_this_builds_pending_format_keeps_its_extra_fields() {
+    if crate::format::pending_names().is_empty() {
+        return;
+    }
+    let mut file = saved(&design());
+    assert!(file.as_object_mut().unwrap().remove("format_pending").is_some());
+    let records = json!([{"id": 17, "name": "Bearing seat"}, {"id": 18, "name": "Hub volume"}]);
+    file["measurements"] = records.clone();
+    file["features"][1]["later_option"] = json!({"parameter":"depth","side":1});
+    for name in ["First edit", "Second edit"] {
+        let text = file.to_string();
+        assert!(crate::format::says_newer(&text));
+        let mut opened = Document::from_json(&text).unwrap();
+        let notice = opened.newer_file.as_ref().unwrap();
+        assert!(notice.not_understood.iter().any(|field| field.contains("measurements")));
+        assert!(notice.notice().contains("final version"));
+        opened.name = name.to_string();
+        file = saved(&opened);
+        assert_eq!(file["name"], name);
+        assert_eq!(file["measurements"], records);
+        assert_eq!(file["features"][1]["later_option"], json!({"parameter":"depth","side":1}));
+        assert!(file.get("format_pending").is_none());
+    }
+}

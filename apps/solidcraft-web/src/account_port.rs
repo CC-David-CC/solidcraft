@@ -187,7 +187,7 @@ impl AccountPort {
                 let text = settings.as_string().filter(|value| value.len() <= 4096).ok_or("Invalid SolidCraft project settings.")?;
                 serde_json::from_str::<Value>(&text).map_err(|_| "Invalid SolidCraft project settings.")?
             };
-            if !settings.is_object() {
+            if settings.as_object().is_none_or(|fields| bytes.is_some() && !fields.is_empty()) {
                 return Err("Invalid SolidCraft project settings.".into());
             }
             Ok(Start { request_id: request_id.clone(), path, bytes, recover, settings })

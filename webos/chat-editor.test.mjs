@@ -247,6 +247,34 @@ test('generated tools survive shared craftServer dispatch, explicit links and fr
   assert.deepEqual(f.calls,[execute]);
 });
 
+test('new_design keeps the explicit title separate from a path and checks the opened design',
+  {skip:!shared},async () => {
+  const {appServer} = await import(pathToFileURL(env.CRAFT_MCP));
+  const tools = JSON.parse(await readFile(env.SOLIDCRAFT_TOOLS,'utf8'));
+  const requested = '桜 — Harbor 7';
+  let current = null, calls = 0;
+  const server = solidcraftServer(appServer,tools,{linked:()=>current,
+    async open(path,stop,designName) {
+      calls++;
+      assert.equal(path,null);
+      assert.equal(stop.aborted,false);
+      assert.equal(designName,requested);
+      return current={link:'identified',window:'8',app:'solidcraft',path,designName:calls===1?'wrong':designName};
+    }
+  });
+  const call = args => server({method:'tools/call',params:{name:'new_design',arguments:args},link:null},signal());
+  for (const name of ['',' ','..',' a','x/y','x\\y','x:y','x\u202e','\u0000','x'.repeat(241),'🌸'.repeat(61),null,0])
+    assert.ok((await call({name})).result.isError);
+  assert.ok((await call({name:requested,path:'Bad.sc'})).result.isError);
+  assert.equal(calls,0);
+  assert.ok((await call({name:requested})).result.isError);
+  current=null;
+  const reply=await call({name:requested});
+  assert.equal(reply.link,'identified');
+  assert.deepEqual(JSON.parse(reply.result.content[0].text),{name:requested,path:null});
+  assert.equal(calls,2);
+});
+
 test('concurrent writes cannot queue behind an admission or reuse a refused candidate',async () => {
   const f = fixture(), send = await f.start();
   const token = {}, other = {};

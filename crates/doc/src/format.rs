@@ -637,6 +637,21 @@ fn parse_raw_drawings(raw: &serde_json::value::RawValue) -> RawDrawings<'_> {
     }
 }
 
+/// A build with pending changes writes their names beside its format
+/// number. A release folds those changes into that same number and omits
+/// the list. It may include changes this build never saw. For example,
+/// the final format 108 added saved measurements after a build already
+/// wrote 108. Use the same preservation path as for a higher number.
+fn saved_by_newer(version: u32, applied: Option<&[String]>) -> Option<Newer> {
+    DESIGN.newer(version, applied).or_else(|| {
+        (version == FORMAT && !PENDING.is_empty() && applied.is_none()).then(|| Newer {
+            format: version,
+            reads_up_to: FORMAT,
+            unknown_changes: Vec::new(),
+        })
+    })
+}
+
 /// Read a design file's JSON, upgrading older formats.
 ///
 /// Current-version files that need no JSON-level upgrade steps are validated and deserialized
@@ -650,7 +665,7 @@ fn parse_raw_drawings(raw: &serde_json::value::RawValue) -> RawDrawings<'_> {
 pub fn read(s: &str) -> Result<Document> {
     let header = crate::json_budget::peek_header(&DESIGN, s, true, true)?;
     if header.too_large {
-        return Err(match DESIGN.newer(header.version, header.applied.as_deref()) {
+        return Err(match saved_by_newer(header.version, header.applied.as_deref()) {
             Some(newer) => crate::newer_file::unreadable(&newer, "a list in it is past what a design may hold (document too large)"),
             None => DocError::Invalid("document too large".into()),
         });
@@ -660,7 +675,7 @@ pub fn read(s: &str) -> Result<Document> {
         Some(RawDrawings::List(list)) => Some(list.as_slice()),
         _ => None,
     };
-    if let Some(newer) = DESIGN.newer(header.version, header.applied.as_deref()) {
+    if let Some(newer) = saved_by_newer(header.version, header.applied.as_deref()) {
         let mut v = crate::json_budget::from_str_bounded(s, crate::json_budget::MAX_VALUE_MEMORY_BYTES)
             .map_err(|e| DocError::Invalid(format!("not a SolidCraft design: {e}")))?;
         let (version, applied) = DESIGN.take_version(&mut v)?;
@@ -850,7 +865,7 @@ pub fn says_newer(text: &str) -> bool {
     serde_json::from_str::<Says>(text)
         .ok()
         .and_then(|says| Some((DESIGN.version_of(&says.format?)?, says.format_pending)))
-        .is_some_and(|(version, applied)| DESIGN.newer(version, applied.as_deref()).is_some())
+        .is_some_and(|(version, applied)| saved_by_newer(version, applied.as_deref()).is_some())
 }
 
 /// The design validator for a design held as a `Value`, which an older design is until it is

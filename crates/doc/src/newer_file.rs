@@ -153,7 +153,9 @@ pub(crate) fn read(
     file.compare(&upgraded, &known, FOREIGN_TAG, &CONTAINER_ONLY);
     // A file with a change this build doesn't know can still be from before one it does.
     format::keep_mesh_centres(&mut doc, version, applied_names);
-    if newer.format > newer.reads_up_to {
+    if newer.format > newer.reads_up_to || (newer.format == newer.reads_up_to && applied.is_none()) {
+        // A finalized file with our pending number must not acquire our partial
+        // list of changes. A second open must still recognize the newer file.
         // The file's own number and list: it still holds what that build wrote.
         doc.format = DESIGN.format_string(newer.format);
         doc.format_pending = applied.unwrap_or_default();

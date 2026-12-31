@@ -398,6 +398,29 @@ fn distance(value: &Value) -> bool {
     value.as_f64().is_some_and(|number| number.is_finite() && number > 0.0 && number <= 1.0e6)
 }
 
+/// Apply a title to a fresh design, never to a file, recovery payload or existing tab.
+fn blank(settings: &Value) -> Result<Session, String> {
+    let Some(fields) = settings.as_object() else {
+        return Err("Invalid SolidCraft project settings.".into());
+    };
+    let mut session = Session::default();
+    if fields.is_empty() {
+        return Ok(session);
+    }
+    let Some(name) = fields.get("name").and_then(Value::as_str) else {
+        return Err("Unsupported SolidCraft new design settings.".into());
+    };
+    if fields.len() != 1 || name.is_empty() || name.len() > 240 || name != name.trim() || matches!(name, "." | "..") || name.chars().any(|c| {
+        c.is_control()
+            || matches!(c, '/' | '\\' | ':' | '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+    }) {
+        return Err("Use a design title without a folder or control characters.".into());
+    }
+    // Share the native title rules. In particular a user-supplied title survives Save As.
+    session.execute("file.new", settings).map_err(|error| error.to_string())?;
+    Ok(session)
+}
+
 pub(crate) async fn open(port: &AccountPort) -> Result<(Session, Value), String> {
     let request = port.start().await?;
     let session = if let Some(bytes) = request.bytes {
@@ -410,12 +433,13 @@ pub(crate) async fn open(port: &AccountPort) -> Result<(Session, Value), String>
             }
         }
     } else {
-        if request.settings.as_object().is_some_and(|settings| !settings.is_empty()) {
-            let error = "Unsupported SolidCraft new design settings.";
-            port.open_failed(&request.request_id, error);
-            return Err(error.into());
+        match blank(&request.settings) {
+            Ok(session) => session,
+            Err(error) => {
+                port.open_failed(&request.request_id, &error);
+                return Err(error);
+            }
         }
-        Session::default()
     };
     let identity = json!({
         "requestId":request.request_id, "documentId":session.uid.to_string(),
