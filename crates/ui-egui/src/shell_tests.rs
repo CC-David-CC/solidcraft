@@ -2328,8 +2328,22 @@ fn compact_account_first_visit_leaves_the_plane_and_sketch_accessible() {
     assert!(browser.collapsed && sketch.collapsed);
     assert!(browser.column.is_some() && browser.column == sketch.column);
     let section = sketch.id.clone();
-    for id in ["button:sketch.create", "button:solid.extrude"] {
-        assert!(rect_of("toolbar").unwrap().contains_rect(rect_of(id).unwrap()), "{id}");
+    let toolbar = rect_of("toolbar").unwrap();
+    assert!(toolbar.contains_rect(rect_of("button:sketch.create").expect("New Sketch stays on the ribbon")));
+    if let Some(extrude) = rect_of("button:solid.extrude") {
+        assert!(toolbar.contains_rect(extrude));
+    } else {
+        // At phone width the ribbon can fold Extrude into the Create menu.
+        let create = ["panel:MODEL:CREATE", "collapsed:MODEL:CREATE"]
+            .into_iter()
+            .find(|id| rect_of(id).is_some_and(|r| toolbar.contains_rect(r)))
+            .expect("Create stays on the ribbon");
+        h.step(&json!({"click":{"handle":create}})).unwrap();
+        h.frames(4);
+        let extrude = rect_of("dropdown:solid.extrude").expect("Create lists Extrude");
+        assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(382.0, 800.0)).contains_rect(extrude));
+        h.step(&json!({"key":"Escape"})).unwrap();
+        h.frames(4);
     }
     h.step(&json!({"click":{"handle":"button:sketch.create"}})).unwrap();
     h.frames(4);
