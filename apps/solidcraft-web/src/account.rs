@@ -403,7 +403,7 @@ fn blank(settings: &Value) -> Result<Session, String> {
     let Some(fields) = settings.as_object() else {
         return Err("Invalid SolidCraft project settings.".into());
     };
-    let mut session = Session::default();
+    let mut session = Session::new_design("Untitled");
     if fields.is_empty() {
         return Ok(session);
     }

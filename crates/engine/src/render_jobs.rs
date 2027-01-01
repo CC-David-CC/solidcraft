@@ -670,6 +670,56 @@ impl crate::Session {
         self.render_jobs.selected
     }
 
+    /// Whether an explicit image request needs the application to open its path
+    /// tracer. Only a request to check or run a job can start setup. Describing
+    /// the backends, opening a design and saving settings stay device-free.
+    /// This is a setup hint only. The command still validates the full request.
+    pub fn needs_gpu_path(&self, command: &str, params: &serde_json::Value) -> bool {
+        use solidcraft_doc::render_settings::RenderJob;
+
+        let batch = command == "render.batch";
+        if !batch && !matches!(command, "render.preflight" | "render.start") {
+            return false;
+        }
+        let setups = &self.doc.render.setups;
+        let request = if batch {
+            if setups.is_empty() {
+                return false;
+            }
+            params.get("request").unwrap_or(&serde_json::Value::Null)
+        } else {
+            params
+        };
+        if request.get("experimental_executor").is_some_and(|v| !v.is_null()) {
+            return false;
+        }
+        let progressive = request.get("progressive").and_then(|v| v.as_bool()) == Some(true);
+        let wants = if let Some(settings) = request.get("settings") {
+            if request.get("setup").is_some() {
+                return false;
+            }
+            match settings.get("job").filter(|v| !v.is_null()) {
+                Some(job) => job.get("method").and_then(|v| v.as_str()) == Some("gpu_path"),
+                None => progressive,
+            }
+        } else {
+            let saved = match request.get("setup") {
+                Some(name) => {
+                    let Some(setup) = name.as_str().and_then(|key| setups.get(key)) else { return false };
+                    Some(setup)
+                }
+                None if batch => setups.values().next(),
+                None => None,
+            };
+            match saved.and_then(|setup| setup.job.as_ref()) {
+                Some(RenderJob::GpuPath { .. }) => true,
+                Some(_) => false,
+                None => progressive,
+            }
+        };
+        wants && !self.render_jobs.additional.iter().any(|(_, e)| e.id.as_str() == "gpu-path")
+    }
+
     /// A host is installed by the application, never by document data or a command.
     pub fn set_render_job_host(&mut self, host: Option<CpuHost>) -> crate::Result<()> {
         if self.render_jobs.host.as_ref().zip(host.as_ref()).is_some_and(|(a, b)| a.same_host(b)) {
@@ -851,11 +901,11 @@ mod displayed_result_tests {
         assert!(s.execute("render.result.pin", &json!({"job":reply["job"]})).is_err(), "a pending result is never exportable");
     }
     #[cfg(not(target_arch = "wasm32"))]
-    fn first_native_plan(s: &mut crate::Session) -> (crate::render_preparation::batch::Plan, JobId) {
+    fn native_batch_roundtrip<T>(
+        claim: crate::render_preparation::batch::Claim,
+        finish: impl FnOnce(&mut crate::render_preparation::batch::Prepared) -> T,
+    ) -> T {
         use crate::render_preparation::batch;
-        use solidcraft_render::job::CancelToken;
-        let mut params = Some(json!({}));
-        let claim = batch::claim(s, &mut params, &mut None, CancelToken::default()).unwrap();
         let (ready, receiver) = std::sync::mpsc::sync_channel(1);
         let (returning, returned) = std::sync::mpsc::sync_channel(1);
         let thread = std::thread::spawn(move || {
@@ -864,12 +914,108 @@ mod displayed_result_tests {
                 drop(returned.recv().unwrap());
             });
         });
-        let mut prepared = receiver.recv().unwrap();
-        assert_eq!(batch::finish_retained(s, &mut prepared).unwrap(), json!({"queued":2}));
-        let plan = batch::take_plan(&mut prepared).unwrap().unwrap();
+        let mut prepared = receiver.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        let result = finish(&mut prepared);
         returning.send(prepared).unwrap();
         thread.join().unwrap();
+        result
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn first_native_plan(s: &mut crate::Session, input: serde_json::Value) -> (crate::render_preparation::batch::Plan, JobId) {
+        use crate::render_preparation::batch;
+        use solidcraft_render::job::CancelToken;
+        let mut params = Some(input);
+        let claim = batch::claim(s, &mut params, &mut None, CancelToken::default()).unwrap();
+        let plan = native_batch_roundtrip(claim, |prepared| {
+            assert_eq!(batch::finish_retained(s, prepared).unwrap(), json!({"queued":2}));
+            batch::take_plan(prepared).unwrap().unwrap()
+        });
         (plan, s.render_queue_state().job.unwrap())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn native_batch_saved_settings_oversized_second_shot_retires_plan_and_keeps_first_result() {
+        use crate::render_preparation::batch;
+        use solidcraft_render::{EXPERIMENTAL_WAVEFRONT_V2_ID, ExecutorId, ProductScene, RenderFeature, RenderMode, job};
+        use std::time::{Duration, Instant};
+
+        // Protocol fixture only. Exercise the real saved-job lowering and host
+        // limits with a tiny CPU-encoded result and no graphics device.
+        struct Limited;
+        impl job::ImageExecutor for Limited {
+            fn descriptor(&self) -> job::Result<ExecutorDescriptor> {
+                let mut descriptor = CpuHost::cooperative().descriptor()?;
+                descriptor.id = ExecutorId::new(EXPERIMENTAL_WAVEFRONT_V2_ID).unwrap();
+                descriptor.profiles[0].mode = RenderMode::Final;
+                descriptor.profiles[0].features.push(RenderFeature::Progressive);
+                descriptor.limits.max_dimension = 128;
+                Ok(descriptor)
+            }
+            fn admit(&self, scene: &ProductScene, request: &job::ImageRequest, _: job::JobOptions) -> job::Result<job::Admission> {
+                job::admit(scene, request)
+            }
+            fn begin(
+                &self,
+                _: ProductScene,
+                request: job::ImageRequest,
+                _: job::JobOptions,
+                cancel: job::CancelToken,
+            ) -> job::Result<Box<dyn job::ImageWork>> {
+                assert_eq!((request.width, request.height), (8, 8));
+                Ok(Box::new(job::PngTask::new(&request, [20, 40, 60, 255].repeat(64), cancel)?))
+            }
+        }
+
+        let mut s = crate::Session::default();
+        s.set_render_job_host(Some(CpuHost::cooperative())).unwrap();
+        s.execute("solid.box", &json!({"length":10,"width":20,"height":3})).unwrap();
+        let host = job::ImageHost::with_executor(Arc::new(Limited)).unwrap();
+        s.register_render_job_host(host.clone()).unwrap();
+        let limit = host.descriptor().unwrap().limits.max_dimension;
+        for (name, width) in [("A", 8), ("B", limit + 1)] {
+            s.execute(
+                "render.settings.set",
+                &json!({"name":name,"set":{"mode":"final","width":width,"height":8,
+                "job":{"method":"gpu_path","options":{"samples":1,"seed":37,"max_depth":2,"linear_exr":false}}}}),
+            )
+            .unwrap();
+        }
+        let doc = s.doc.clone();
+        let history = (s.revision, s.undo.len(), s.redo.len(), s.is_dirty());
+        let (plan, first) = first_native_plan(&mut s, json!({"saved_settings":true}));
+        let handle = s.render_job_handle(first).unwrap();
+        let timeout = Duration::from_secs(30);
+        assert_eq!(handle.wait_timeout(timeout).unwrap().progress.phase, Phase::Completed);
+        let deadline = Instant::now() + timeout;
+        while !handle.work_released() {
+            assert!(Instant::now() < deadline, "first shot did not retire");
+            std::thread::yield_now();
+        }
+        let png = handle.frame().unwrap().unwrap().png().to_vec();
+        let bytes = plan.retained_bytes();
+        let held = host.admitted_bytes();
+        assert!(bytes > 0 && held > bytes);
+        let claim = batch::claim_next(&mut s, &mut Some(plan), job::CancelToken::default()).unwrap().unwrap();
+        native_batch_roundtrip(claim, |rejected| {
+            let error = batch::finish_retained(&mut s, rejected).unwrap_err().to_string();
+            assert!(error.contains("width exceeds limit"), "{error}");
+            let queue = s.render_queue_state();
+            assert_eq!(queue.error.as_deref(), Some(error.as_str()));
+            assert_eq!((queue.running, queue.waiting, queue.preparing, queue.job), (0, 0, false, None));
+            assert!(batch::take_plan(rejected).is_err());
+            assert_eq!(host.admitted_bytes(), held, "the owner must keep the plan funded until retirement");
+        });
+        assert_eq!(host.admitted_bytes(), held - bytes);
+        let results = s.render_retained_results().unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].shot.as_deref(), Some("A"));
+        assert_eq!(results[0].frame.job, first);
+        assert_eq!(s.render_job_handle(first).unwrap().frame().unwrap().unwrap().png(), png);
+        assert!(Arc::ptr_eq(&doc, &s.doc));
+        assert_eq!(history, (s.revision, s.undo.len(), s.redo.len(), s.is_dirty()));
+        s.render_batch_ready().unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -888,7 +1034,7 @@ mod displayed_result_tests {
             for name in ["A", "B"] {
                 s.execute("render.settings.set", &json!({"name":name,"set":{"width":2,"height":1,"job":{"method":"raster"}}})).unwrap();
             }
-            let (plan, first) = first_native_plan(&mut s);
+            let (plan, first) = first_native_plan(&mut s, json!({}));
             for _ in 0..10_000 {
                 if s.render_job_handle(first).unwrap().status().unwrap().progress.phase.terminal() {
                     break;
@@ -965,7 +1111,7 @@ mod displayed_result_tests {
         for name in ["A", "B"] {
             s.execute("render.settings.set", &json!({"name":name,"set":{"width":2,"height":1,"job":{"method":"raster"}}})).unwrap();
         }
-        let (plan, job) = first_native_plan(&mut s);
+        let (plan, job) = first_native_plan(&mut s, json!({}));
         let document = s.doc.clone();
         let model = s.model.state();
         let handle = s.render_job_handle(job).unwrap();
@@ -1064,7 +1210,7 @@ mod displayed_result_tests {
             for name in ["A", "B"] {
                 s.execute("render.settings.set", &json!({"name":name,"set":{"width":2,"height":1,"job":{"method":"raster"}}})).unwrap();
             }
-            let (plan, job) = first_native_plan(&mut s);
+            let (plan, job) = first_native_plan(&mut s, json!({}));
             let handle = s.render_job_handle(job).unwrap();
             if cancelled {
                 assert_eq!(handle.cancel().unwrap().progress.phase, Phase::Cancelled);

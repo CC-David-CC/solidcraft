@@ -77,6 +77,7 @@ impl Pipelines {
         format: wgpu::TextureFormat,
         depth: Option<wgpu::TextureFormat>,
         samples: u32,
+        scaled: &super::depth_scale::Builder,
     ) -> Option<Pipelines> {
         let scopes = [wgpu::ErrorFilter::OutOfMemory, wgpu::ErrorFilter::Internal, wgpu::ErrorFilter::Validation].map(|f| device.push_error_scope(f));
         let reversed = super::reversed_depth(depth);
@@ -113,31 +114,34 @@ impl Pipelines {
         }));
         let push = face_push(push);
         let pipeline = |label: &str, source: TriSource| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module,
-                    entry_point: Some(source.entry()),
-                    buffers: match source {
-                        TriSource::Built => &built_buffers[..],
-                        TriSource::Planned => &evaluated[..],
-                        TriSource::Instanced | TriSource::InstancedFlat => &placed[..],
+            scaled.create(
+                device,
+                &wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(layout),
+                    vertex: wgpu::VertexState {
+                        module,
+                        entry_point: Some(source.entry()),
+                        buffers: match source {
+                            TriSource::Built => &built_buffers[..],
+                            TriSource::Planned => &evaluated[..],
+                            TriSource::Instanced | TriSource::InstancedFlat => &placed[..],
+                        },
+                        compilation_options: push_options(&push),
                     },
-                    compilation_options: push_options(&push),
+                    primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
+                    depth_stencil: depth_stencil.clone(),
+                    multisample,
+                    fragment: Some(wgpu::FragmentState {
+                        module,
+                        entry_point: Some(&source.fragment("fs_oit")),
+                        targets: &targets,
+                        compilation_options: Default::default(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
                 },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
-                depth_stencil: depth_stencil.clone(),
-                multisample,
-                fragment: Some(wgpu::FragmentState {
-                    module,
-                    entry_point: Some(&source.fragment("fs_oit")),
-                    targets: &targets,
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+            )
         };
         let built = pipeline("sc_oit", TriSource::Built);
         let planned = pipeline("sc_oit_planned", TriSource::Planned);

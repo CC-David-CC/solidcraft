@@ -258,11 +258,13 @@ pub struct Headless {
     /// The design as the last step's `delta` left it ([`Backend::step_state`]): the next one
     /// measures only the bodies that are not the very same as there.
     last_step: Option<std::sync::Arc<solidcraft_engine::step_delta::StepState>>,
+    /// Installed by the CLI. The MCP library itself never opens a graphics device.
+    path_host: Option<fn() -> Result<solidcraft_engine::render::job::ImageHost, String>>,
 }
 
 impl Default for Headless {
     fn default() -> Self {
-        Headless::new(Session::default())
+        Headless::new(Session::new_design("Untitled"))
     }
 }
 
@@ -276,7 +278,20 @@ impl Headless {
             }
             Err(e) => session.log.push(format!("image host unavailable: {e}")),
         }
-        Headless { session, view: StandardView::Iso, panels: solidcraft_engine::panels::commands::InMemoryPanelBackend::empty(), last_step: None }
+        Headless {
+            session,
+            view: StandardView::Iso,
+            panels: solidcraft_engine::panels::commands::InMemoryPanelBackend::empty(),
+            last_step: None,
+            path_host: None,
+        }
+    }
+
+    /// Supply the host for an explicit GPU render on the first request. Other
+    /// tools still work on a machine where that host cannot be created.
+    pub fn with_path_host(mut self, open: fn() -> Result<solidcraft_engine::render::job::ImageHost, String>) -> Self {
+        self.path_host = Some(open);
+        self
     }
     pub fn with_panels(mut self, panels: solidcraft_engine::panels::commands::InMemoryPanelBackend) -> Self {
         self.panels = Ok(panels);
@@ -371,7 +386,14 @@ impl Headless {
         match method {
             "engine.execute" | "command" => {
                 let id = str_p("command").ok_or("missing `command`")?;
-                s.execute(id, &call_params(&p)?).map_err(|e| e.to_string())
+                let params = call_params(&p)?;
+                if let Some(open) = self.path_host
+                    && s.needs_gpu_path(id, &params)
+                {
+                    let host = open().map_err(|e| format!("GPU path tracer unavailable: {e}"))?;
+                    s.register_render_job_host(host).map_err(|e| e.to_string())?;
+                }
+                s.execute(id, &params).map_err(|e| e.to_string())
             }
             "engine.script" => s.run_script(&p).map(Value::from).map_err(|e| e.to_string()),
             "engine.commands" => s.execute("engine.commands", &json!({})).map_err(|e| e.to_string()),
@@ -426,6 +448,11 @@ impl Headless {
                 let path = str_p("path").ok_or("missing `path`")?;
                 // A path outside the agent's folders is refused before anything is drawn.
                 solidcraft_engine::io::vfs::check(path).map_err(|e| solidcraft_engine::io::vfs::named(path, &e))?;
+                if solidcraft_engine::io::holds_solidcraft_file(path) {
+                    return Err(format!(
+                        "ui.render: `path`: {path} is a SolidCraft design or drawing file, or cannot be read to tell, and the picture would replace it; give a .png name"
+                    ));
+                }
                 // Bodies this picture hides, isolates or fades: drawn from a copy, the design
                 // and its undo history stay as they are.
                 let shown = solidcraft_engine::view::picture_shown(s, &p).map_err(|e| e.to_string())?;

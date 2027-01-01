@@ -21,6 +21,7 @@ fn schemas_and_the_key_check_agree() {
             "ap242_edition",
             "bodies",
             "check_uncertainty",
+            "dry_run",
             "face_names",
             "instance_suffix",
             "named_selections",
@@ -76,6 +77,7 @@ fn schemas_and_the_key_check_agree() {
             "effort",
             "exact_brep",
             "expand_linked",
+            "face_ids",
             "flat_faces",
             "floating_base",
             "follower_margin",
@@ -103,6 +105,7 @@ fn schemas_and_the_key_check_agree() {
             "pose",
             "purpose",
             "quality",
+            "read_back",
             "render_setup",
             "self_collision",
             "simple_collisions",
@@ -154,6 +157,7 @@ fn schemas_and_the_key_check_agree() {
             "tab",
             "thickness",
             "units",
+            "unlocked",
             "up",
             "verify",
         ],
@@ -743,6 +747,32 @@ fn export_replies_match_the_output_schema() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `file.export_step` answers with the file it wrote, and with `dry_run` without one: each reply is
+/// one the output schema describes, and a dry run's own, without a path, goes through in strict.
+#[test]
+fn step_export_replies_match_the_output_schema_with_and_without_a_file() {
+    let dir = folder("step-replies");
+    let schema = output_schema_for::<super::StepExportResult>();
+    let schema = schema.as_value();
+    let written = json!({"path": dir.join("a.step").to_string_lossy(), "pmi": true, "visible_only": true, "ap242_edition": 4});
+    for level in [ParamCheck::Warn, ParamCheck::Strict] {
+        let mut s = two_cubes();
+        s.param_check = level;
+        run(&mut s, "note.add", json!({"text": "Deburr", "anchor": [0, 0, 0]}));
+        for p in [written.clone(), json!({"dry_run": true, "pmi": true, "visible_only": true, "ap242_edition": 4})] {
+            let reply = run(&mut s, "file.export_step", p.clone());
+            assert!(reply.get("param_warnings").is_none(), "{p}: {reply}");
+            assert!(conforms(schema, schema, &reply), "{p}: {reply} doesn't match {schema}");
+            assert_eq!((reply["dry_run"].as_bool(), reply["ap242_edition"].as_u64()), (p.get("dry_run").map(|_| true), Some(4)), "{reply}");
+            assert_eq!(reply["pmi"]["not_written"].as_array().map(Vec::len), Some(1), "{reply}");
+        }
+    }
+    for key in ["dry_run", "not_written", "bytes"] {
+        assert!(schema.to_string().contains(&format!("\"{key}\"")), "the reply declares {key}: {schema}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A misspelt key is reported in warn and refused in strict, before anything is written; a key of
 /// the wrong type the handler reads as left out is reported too.
 #[test]
@@ -796,10 +826,12 @@ fn doc_open_describes_the_opened_behind_keys_the_engine_leaves_out() {
     s.execute("solid.box", &json!({"length": 10, "width": 10, "height": 10})).unwrap_or_else(|e| panic!("{e}"));
     s.execute("file.save_as", &json!({"path": path})).unwrap_or_else(|e| panic!("{e}"));
     let design = s.execute("doc.open", &json!({"path": path})).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(design["document_id"], s.document_id, "{design}");
     assert!(design.get("background").is_none() && design.get("note").is_none(), "{design}");
 
     let described = s.execute("engine.describe", &json!({"command": "doc.open"})).unwrap_or_else(|e| panic!("{e}"));
     let output = &described["output"];
+    assert!(output["properties"]["document_id"].is_object(), "{output}");
     assert_eq!(output["properties"]["background"]["type"], "boolean", "{output}");
     assert!(output["properties"]["note"].is_object(), "{output}");
     let mut behind = design.clone();

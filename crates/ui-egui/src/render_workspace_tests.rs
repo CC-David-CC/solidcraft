@@ -1026,6 +1026,42 @@ mod async_path_host {
         h.frames(1);
     }
 
+    #[test]
+    fn control_waits_for_the_requested_gpu_without_switching_workspaces() {
+        let mut h = Harness::new();
+        let (finish, wait) = mpsc::channel();
+        h.app.render_workspace.defer_path_host("selected viewport".into(), move || {
+            wait.recv().map_err(|e| e.to_string())?;
+            job::ImageHost::with_executor(Arc::new(TestExecutor)).map_err(|e| e.to_string())
+        });
+        let (mut cpu, _rx) = crate::ControlRequest::new(
+            "engine.execute",
+            json!({"command":"render.preflight","params":{"settings":{
+                "width":8,"height":8,"job":{"method":"raster"}
+            }}}),
+        );
+        prepare_control_path(&mut h.app, &mut cpu);
+        assert!(matches!(h.app.render_workspace.path_host, PathHost::NotStarted));
+        let (mut req, reply) = crate::ControlRequest::new("engine.execute", json!({"command":"render.start","params":{"progressive":true}}));
+        prepare_control_path(&mut h.app, &mut req);
+        assert!(matches!(h.app.render_workspace.path_host, PathHost::Preparing(..)));
+        assert_eq!(req.design.as_ref(), Some(&h.app.session.document_id));
+        assert!(h.app.request_must_hold(&req, false, false));
+        assert!(!waiting_for_control_path(&h.app, &cpu));
+        assert!(!active(&h.app));
+        req.ticket.cancel();
+        h.app.control_held.push_back(req);
+        assert!(crate::control_job::answer_cancelled_fronts(&mut h.app.control_held));
+        assert_eq!(reply.try_recv().unwrap()["ok"], false);
+        finish.send(()).unwrap();
+        finish_setup(&mut h);
+        assert!(matches!(h.app.render_workspace.path_host, PathHost::Ready(_)));
+        assert!(h.app.control_held.is_empty());
+        assert!(h.app.session.render_backend().executors.iter().any(|e| e.id.as_str() == "test-path"));
+        assert_eq!(h.app.session.render_queue_state().running, 0);
+        assert!(!active(&h.app));
+    }
+
     /// Entering Render and moving its view with the Raster (or CPU) image method never compiles
     /// the GPU path tracer: on Vulkan drivers that compile takes gigabytes (#9041). Choosing the
     /// GPU path method starts it, once.
@@ -3872,6 +3908,50 @@ fn creating_parameter_group_preserves_cpu_reflection_bindings() {
     bumped.next_id += 1;
     h.app.session.doc = Arc::new(bumped);
     assert!(!setups::same_model_source(&h.app, &Arc::downgrade(&before_extra)));
+}
+
+/// Keeping a measurement takes an id and changes nothing a picture shows: what was set for the
+/// bodies stays set, also once the measurement is deleted, undone or kept again.
+#[test]
+fn keeping_a_measurement_preserves_cpu_reflection_bindings() {
+    use solidcraft_engine::render::job::ReflectionMode;
+
+    let mut h = Harness::new();
+    h.app.run("solid.box", json!({"length":10,"width":10,"height":3,"body_name":"Target"})).unwrap();
+    enter(&mut h.app, true).unwrap();
+    select_image_method(&mut h.app, ImageMethod::CpuRaytrace);
+    setups::save(&mut h.app).unwrap();
+    cpu::set_reflection(&mut h.app, "Target", Some(ReflectionMode::Mirror)).unwrap();
+    let baseline = image_request(&h.app).unwrap();
+    let source = h.app.session.doc.clone();
+    let keep = |h: &mut Harness| {
+        let volume = json!({"value":"volume","items":[{"type":"body","body":"Target"}]});
+        h.app.run("measurement.add", volume).unwrap()["id"].as_u64().unwrap()
+    };
+    let same = |h: &Harness| setups::same_model_source(&h.app, &Arc::downgrade(&source));
+
+    let first = keep(&mut h);
+    assert!(h.app.session.doc.next_id > source.next_id, "keeping a measurement allocates an id");
+    assert!(same(&h), "kept");
+    h.app.run("measurement.delete", json!({"measurement":first})).unwrap();
+    assert!(same(&h), "deleted again");
+    h.app.run("edit.undo", json!({})).unwrap();
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert!(same(&h), "undone");
+    assert!(keep(&mut h) > first, "an undone id is not given again");
+    assert!(same(&h), "kept again");
+    setups::sync_revision(&mut h.app);
+    let after = image_request(&h.app).expect("a kept measurement must not make a CPU reflection binding stale");
+    assert_eq!(after["raytrace"]["reflections"], baseline["raytrace"]["reflections"]);
+
+    // An id nothing accounts for still counts, and so does a change of the model beside it.
+    let mut bumped = (*h.app.session.doc).clone();
+    bumped.next_id += 1;
+    let kept = std::mem::replace(&mut h.app.session.doc, Arc::new(bumped));
+    assert!(!same(&h), "an unrelated id");
+    h.app.session.doc = kept;
+    h.app.run("appearance.assign", json!({"bodies":["Target"],"color":"#123456"})).unwrap();
+    assert!(!same(&h), "another material");
 }
 
 #[test]

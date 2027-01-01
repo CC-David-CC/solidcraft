@@ -1,6 +1,6 @@
 # SolidCraft account MCP
 
-This downstream integration brings the WebOS account editor to SolidCraft 0.77.0.
+This branch brings the WebOS account editor to SolidCraft 0.79.0.
 Use the viewer files and QCodex application pinned in the target WebOS release.
 The WebOS host supplies the signed-in
 window, Files and the local editor bridge. Browser actions run in that
@@ -28,7 +28,7 @@ export CRAFT_MCP="$WEBOS/apps/qcodex/app-mcp.mjs"
 node --test webos/chat-editor.test.mjs
 ```
 
-The three host tests need the viewer sources, terminal and generated registry.
+The host tests need the viewer sources, terminal and generated registry.
 Check that none were skipped. Compare the generated UTF-8 array with the signed registry at
 `solidcraft/mcp-tools.json`. Keep the signed registry unchanged in a viewer-only update. Package the adapter with the matching account
 WASM and loader.
@@ -85,26 +85,25 @@ The Rust tests exercise real geometry, file bytes and history. The Node fixtures
 
 ## Check two designs
 
-1. Start two parts with the same title and record both IDs. Build the first part before creating the second. Leave both unsaved.
+1. Start two parts titled `Harbor` and record both IDs. Build the first part before creating the second. Leave both unsaved.
 2. Switch to the first part by ID. Inspect and measure it. Save it with no path. An empty account folder should now contain `Harbor.sc`.
 3. List the drafts. Select the remaining ID, inspect the second part and measure it. Save it without a path and check for `Harbor 2.sc`. Both internal titles should still read Harbor.
 4. Reopen each file in a fresh session. Compare the measured dimensions with each requested design. Repeat with an existing file to check the automatic name skips it.
 
 A human can select another editor in Apps. A stopped session, replaced editor, changed owner or new conversation cannot use a previous draft ID to attach. The model sees only the drafts it created in this conversation. Each selection still requires its own authenticated request.
 
-## Compatibility with final format 108
+## Check saved measurements
 
-A design from a finalized format 108 build can have fields that the earlier 0.77 pending format did not know. This build uses the newer-file reader for that case. It retains the finalized header for subsequent saves. Check the result in the version that authored the design. The older editor cannot edit an unknown feature.
+SolidCraft 0.79 uses design format 109 and can open a SolidCraft 0.78 design in format 108. An earlier 0.77 build used the same number while changes were pending. It can lose saved measurements on resave. Keep a backup before opening a newer design in an older editor.
 
-## Earlier verification
+1. In desktop 0.78 and again in 0.79, keep two named measurements on a part. Record their IDs, names, units and values using `measurement.list`.
+2. Open a copy in WebOS. Change the view, save to a new name, reopen that file and save again. Compare the shape and volume at each step.
+3. Open the last copy in a fresh 0.79 desktop session. Use `measurement.list` to check both saved records. Check that the original file is unchanged.
 
-The account adapter passed 26 Node checks with the WebOS bridge and
-terminal registry loaded. This includes a stale human edit followed by
-a fresh inspection, a repeated operation, a replaced file, a lost save
-receipt and a different document under the same window.
+The browser tool `measure` reports the current geometry. It cannot confirm the separate list of saved measurements. Use the desktop command for that check.
 
-In an isolated Chromium session with software rendering, both mouse
-and keyboard input and scripted tool calls produced parts in the real
-account editor. The WebOS test double stored the bytes in memory.
-The model, live billing, physical phone and production GPU paths still
-need separate verification.
+## Check desktop document identity
+
+With two separate MCP clients in one desktop window, open different designs. Each client should receive its own `document_id`. Reopening a file already in a tab should return the existing ID and report whether the file was reloaded. Switch the foreground tab before saving from the first client. Reopen both files in a fresh process and confirm that only the intended design changed. Repeat with a background load. A stale client must stop if its document closes.
+
+Run the same tests on the desktop profile and the browser. The two interfaces can have different tool counts. Compare the target document and saved result for each action available in both.
