@@ -165,6 +165,10 @@ pub trait Backend {
     /// Attach or clear an out-of-band cancellation flag for the active tool call
     /// (`notifications/cancelled`). Default does nothing.
     fn set_cancel_flag(&mut self, _cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) {}
+    /// The tab a call of several requests starts in. A backend with only one design needs no selector.
+    fn document_for_steps(&mut self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
     /// Current active design identity, revision, and optional structural inventory, used to detect
     /// changes for MCP resource notifications. Returns `None` when unavailable.
     fn design_state(&mut self) -> Option<DesignState> {

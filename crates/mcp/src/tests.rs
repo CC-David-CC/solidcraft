@@ -4864,6 +4864,7 @@ fn a_bridged_read_back_is_only_of_what_the_app_wrote() {
             json!({"ok": true, "result": {"path": path, "width": 64, "height": 48}})
         }
         (Some("document.inspect"), _) => json!({"ok": true, "result": {"timeline": []}}),
+        (_, Some("document.list")) => json!({"ok": true, "result": {"active_document_id": "part", "documents": [{"document_id": "part"}]}}),
         (_, Some("inspect.measure")) => {
             let body = json!({"name": "A", "closed": true, "volume_mm3": 1.0, "bbox": {"min": [0, 0, 0], "max": [1, 1, 1]}});
             json!({"ok": true, "result": {"bodies": [body]}})
@@ -11161,6 +11162,10 @@ fn bridged_checkpoints_belong_to_the_design_they_name() {
 type TwoSaved = std::sync::Arc<std::sync::Mutex<(Vec<Headless>, usize)>>;
 
 fn two_saved_designs(dir: &std::path::Path) -> (String, TwoSaved) {
+    two_saved_designs_with_switch(dir, false)
+}
+
+fn two_saved_designs_with_switch(dir: &std::path::Path, switch_after_checkpoint: bool) -> (String, TwoSaved) {
     use crate::Backend;
     solidcraft_engine_app::install();
     let design = |name: &str| {
@@ -11179,6 +11184,10 @@ fn two_saved_designs(dir: &std::path::Path) -> (String, TwoSaved) {
         let (tabs, front) = &mut *guard;
         let command = params["command"].as_str().unwrap_or("").to_owned();
         let find = |tabs: &[Headless], id: &Value| tabs.iter().position(|t| *id == json!(t.session.document_id));
+        if command == "document.list" {
+            let documents = tabs.iter().map(|t| json!({"document_id": t.session.document_id})).collect::<Vec<_>>();
+            return json!({"ok": true, "result": {"active_document_id": tabs[*front].session.document_id, "documents": documents}});
+        }
         if command == "document.activate" {
             let id = params["params"]["document_id"].clone();
             *front = find(tabs, &id).unwrap();
@@ -11193,6 +11202,10 @@ fn two_saved_designs(dir: &std::path::Path) -> (String, TwoSaved) {
         let Some(on) = on else {
             return json!({"ok": false, "error": "no open design matches `document` (document.list names the open designs)"});
         };
+        if switch_after_checkpoint && command == "edit.checkpoint" {
+            // The person turns to B once the app has chosen which design the checkpoint belongs to.
+            *front = 1;
+        }
         if method == "engine.batch" && on != *front && params["commands"][0]["command"] == "file.new" {
             return json!({"ok": false, "error": "not run: `file.new` requires the design tab to be active"});
         }
@@ -11270,6 +11283,117 @@ fn two_saved_designs(dir: &std::path::Path) -> (String, TwoSaved) {
 
 fn bodies_of(h: &Headless) -> Vec<String> {
     h.session.model.state().bodies.iter().map(|b| b.name.clone()).collect()
+}
+
+/// With no tab of its own, a client's steps and their rollback stay together even if the
+/// person shows B while they run. Its next call can still follow the person to B.
+#[test]
+fn a_call_keeps_its_starting_tab_only_until_the_last_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let add = "solid.box({length: 4, width: 4, height: 4, operation: 'new', body_name: 'Script'});";
+    let step = json!({"command": "solid.box", "params": {"length": 4, "width": 4, "height": 4, "operation": "new", "body_name": "Script"}});
+    for (name, args, kept) in [
+        ("batch", json!({"commands": [step], "delta": true}), true),
+        ("batch", json!({"commands": [step], "dry_run": true, "delta": true}), false),
+        ("run_script", json!({"source": add}), true),
+        ("run_script", json!({"source": add, "dry_run": true}), false),
+        ("run_script", json!({"source": format!("{add}\nthrow new Error('stop');")}), false),
+    ] {
+        let (addr, app) = two_saved_designs_with_switch(dir.path(), true);
+        let mut s = Server::new(Box::new(crate::Remote::new(&addr, None)));
+        let result = raw_tool(&mut s, name, args.clone());
+        let body = tool_body(&result);
+        if kept {
+            assert_ne!(result["result"]["isError"], true, "{args}: {body}");
+        } else {
+            assert_eq!(body["rolled_back"], true, "{args}: {body}");
+        }
+        assert_eq!(body_names(&mut s), ["B", "B unsaved"], "{args}: {body}");
+        let guard = app.lock().unwrap();
+        assert_eq!(guard.1, 1);
+        let mut expected = vec!["A", "A unsaved"];
+        if kept {
+            expected.push("Script");
+        }
+        assert_eq!(bodies_of(&guard.0[0]), expected, "{args}: {body}");
+    }
+}
+
+/// Parameter trials, sections and posed exports must also restore the design whose checkpoint
+/// they took. The second design happens to have the same history depth.
+#[test]
+fn temporary_changes_during_a_check_stay_in_the_design_being_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("bracket.step");
+    let state = |h: &Headless| (bodies_of(h), h.session.undo.len(), h.session.redo.len(), h.session.section.len());
+    for (name, args) in [
+        ("check_parameters", json!({"set": {"width": "12 mm"}})),
+        ("cross_section", json!({"plane": "XY", "at": 3})),
+        ("finalize_part", json!({"body": "A", "path": file, "canonical_pose": true, "verify_views": false})),
+    ] {
+        let (addr, app) = two_saved_designs_with_switch(dir.path(), true);
+        let mut s = Server::new(Box::new(crate::Remote::new(&addr, None)));
+        let (a, b, revision) = {
+            let mut guard = app.lock().unwrap();
+            for tab in &mut guard.0 {
+                tab.session.execute("parameters.add", &json!({"name": "width", "expression": "5 mm"})).unwrap();
+            }
+            (state(&guard.0[0]), state(&guard.0[1]), guard.0[1].session.design_revision())
+        };
+        let result = raw_tool(&mut s, name, args);
+        let guard = app.lock().unwrap();
+        assert_eq!(guard.1, 1, "the person turned to B during {name}: {result}");
+        assert_eq!(state(&guard.0[0]), a, "{name}: {result}");
+        assert_eq!(state(&guard.0[1]), b, "{name}: {result}");
+        assert_eq!(guard.0[1].session.design_revision(), revision, "{name}: {result}");
+        assert!(!result.to_string().contains("did not restore"), "{name}: {result}");
+        if name == "check_parameters" {
+            let body = tool_body(&result);
+            assert_eq!(body["restored"], true, "{body}");
+            assert_eq!(body["values"]["width"], 12.0, "{body}");
+            assert_eq!(body["measure"]["bodies"][0]["name"], "A", "{body}");
+        } else if name == "finalize_part" {
+            assert!(file.is_file(), "{result}");
+        }
+    }
+}
+
+#[test]
+fn a_call_without_a_unique_starting_tab_stops_before_any_edit() {
+    for (shown, ids) in [("", vec![""]), ("missing", vec!["one"]), ("same", vec!["same", "same"])] {
+        let (addr, seen) = scripted_app(move |req| {
+            if req["params"]["command"] == "document.list" {
+                let documents = ids.iter().map(|id| json!({"document_id":id})).collect::<Vec<_>>();
+                return json!({"ok": true, "result": {"active_document_id":shown,"documents":documents}});
+            }
+            json!({"ok":true,"result":{}})
+        });
+        let mut s = Server::new(Box::new(crate::Remote::new(&addr, None)));
+        let result = raw_tool(&mut s, "run_script", json!({"source": "solid.box({length: 2, width: 2, height: 2});"}));
+        assert_eq!(result["result"]["isError"], true, "{result}");
+        assert!(result.to_string().contains("design in front"), "{result}");
+        let calls = &seen.lock().unwrap().1;
+        assert!(calls.iter().any(|r| r.contains("document.list")), "{calls:?}");
+        assert!(!calls.iter().any(|r| r.contains("solid.box") || r.contains("edit.checkpoint")), "{calls:?}");
+    }
+}
+
+/// Keeping a script on its starting tab is not consent to drop the edits in that tab.
+#[test]
+fn unnamed_steps_cannot_revert_unsaved_work_in_a_window_with_several_tabs() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, args) in
+        [("batch", json!({"commands": [{"command": "file.revert_saved"}]})), ("run_script", json!({"source": "file.revert_saved({});"}))]
+    {
+        let (addr, app) = two_saved_designs(dir.path());
+        let mut s = Server::new(Box::new(crate::Remote::new(&addr, None)));
+        let result = raw_tool(&mut s, name, args);
+        assert_eq!(result["result"]["isError"], true, "{name}: {result}");
+        assert!(result.to_string().contains("name the design to revert"), "{name}: {result}");
+        let guard = app.lock().unwrap();
+        assert_eq!(bodies_of(&guard.0[0]), ["A", "A unsaved"]);
+        assert_eq!(bodies_of(&guard.0[1]), ["B", "B unsaved"]);
+    }
 }
 
 /// A client works in design A and the user turns to B: the client's revert, recovery or new design
