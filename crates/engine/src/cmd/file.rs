@@ -16451,6 +16451,14 @@ Shape { geometry Box { size 2 2 2 } }",
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    // A public open identifies this session's document. Check that identity before comparing
+    // the file result with another session or the internal stepped loader.
+    fn checked_open_result(session: &Session, mut reply: Value) -> Value {
+        assert!(!session.document_id.is_empty());
+        assert_eq!(reply.as_object_mut().unwrap().remove("document_id"), Some(json!(session.document_id)));
+        reply
+    }
+
     #[cfg(feature = "solidcore")]
     /// #10198: a design opened a feature at a time ([`OpenSteps`]) is the design `doc.open`
     /// opens: the same features, results, bodies and history marker, with its file and name. Its
@@ -16497,7 +16505,7 @@ Shape { geometry Box { size 2 2 2 } }",
         let mut stepped = Session::default();
         let reply = steps.finish(&mut stepped).unwrap();
 
-        assert_eq!(reply, opened);
+        assert_eq!(reply, checked_open_result(&whole, opened));
         assert_eq!(stepped.doc, whole.doc);
         assert_eq!(stepped.doc.marker, Some(features - 1));
         assert_eq!((stepped.path.as_deref(), stepped.read_only), (Some(path.as_str()), true));
@@ -17059,16 +17067,20 @@ Shape { geometry Box { size 2 2 2 } }",
             opened.set_validation(validation);
             STALE_READS.with(|n| n.set(0));
             let reply = opened.execute("doc.open", &json!({"path": path})).unwrap();
-            (opened, reply, STALE_READS.with(|n| n.get()))
+            let result = checked_open_result(&opened, reply);
+            (opened, result, STALE_READS.with(|n| n.get()))
         };
         let (first, first_reply, read) = open(Session::default(), Validation::default());
         assert_eq!((first.model.recomputed > 0, read), (true, 1), "the first open rebuilds and compares with the stale cache");
         let (again, reply, read) = open(Session::default(), Validation::default());
         assert_eq!((again.model.recomputed, read), (0, 0), "the kept model is taken, the stale cache left unread");
+        assert_ne!(again.document_id, first.document_id);
         assert_eq!((reply, volumes(&again)), (first_reply.clone(), volumes(&first)));
         let window = Session { open_stale: Some(Box::new(|_| panic!("nothing view-only is shown"))), ..Session::default() };
         let (window, reply, read) = open(window, Validation::default());
         assert_eq!((window.model.recomputed, read, window.rechecking()), (0, 0, false));
+        assert_ne!(window.document_id, first.document_id);
+        assert_ne!(window.document_id, again.document_id);
         assert_eq!((reply, volumes(&window)), (first_reply, volumes(&first)));
         STALE_READS.with(|n| n.set(0));
         let mut steps = super::open_steps::OpenSteps::start(&json!({"path": path}), Validation::default()).unwrap().unwrap();

@@ -925,7 +925,7 @@ fn a_control_open_answers_after_loading_without_freezing_the_window() {
     let dir = scratch("control");
     let path = large_design(&dir, 4);
     let mut sync = solidcraft_engine_app::session();
-    let expected = sync.execute("doc.open", &json!({"path": path})).unwrap();
+    let mut expected = sync.execute("doc.open", &json!({"path": path})).unwrap();
     let mut w = Win::new();
     let (tx, rx) = std::sync::mpsc::channel();
     w.app.control_rx = Some(rx);
@@ -946,6 +946,12 @@ fn a_control_open_answers_after_loading_without_freezing_the_window() {
         assert!(frames < 100_000);
     };
     assert_eq!(reply["ok"], true, "{reply}");
+    // Opening the same file in two sessions gives each design its own identity.
+    assert!(!sync.document_id.is_empty());
+    assert!(!w.app.session.document_id.is_empty());
+    assert_ne!(sync.document_id, w.app.session.document_id);
+    assert_eq!(expected["document_id"], sync.document_id);
+    expected["document_id"] = json!(w.app.session.document_id);
     assert_eq!(reply["result"], expected);
     assert!(count_rx.try_recv().is_ok(), "inspection answered while the file loaded");
     // Its bodies are meshed after it opened, and its Home picture drawn then, off the UI thread.
