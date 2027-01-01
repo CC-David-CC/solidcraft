@@ -13948,7 +13948,7 @@ fn a_dry_batch_with_a_report_or_expectation_keeps_a_concurrent_edit() {
             let reply = raw_tool(&mut s, "batch", args.clone());
             let body = tool_body(&reply);
             let busy = edits != Edits::Never;
-            assert_eq!(reply["result"]["isError"], busy, "{edits:?} {args}: {reply}");
+            assert_eq!(reply["result"]["isError"] == true, busy, "{edits:?} {args}: {reply}");
             assert_eq!(body["rolled_back"], !busy, "{edits:?} {args}: {body}");
             if busy {
                 assert!(body["restore_error"].as_str().is_some_and(|s| s.contains("someone else")), "{body}");
