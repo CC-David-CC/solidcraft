@@ -95,7 +95,11 @@ fn picture_with_colors(c: &Capturer, mesh: Mesh, values: Option<Vec<f32>>, mode:
 }
 
 fn pixel(img: &[u8], x: u32, y: u32) -> [u8; 4] {
-    let at = ((y * SIDE + x) * 4) as usize;
+    pixel_at(img, SIDE, x, y)
+}
+
+fn pixel_at(img: &[u8], side: u32, x: u32, y: u32) -> [u8; 4] {
+    let at = ((y * side + x) * 4) as usize;
     img.get(at..at + 4).and_then(|p| p.try_into().ok()).unwrap_or_default()
 }
 
@@ -134,16 +138,20 @@ fn normals() -> Vec<Vec3> {
 
 /// `scene` seen by `cam`, and the shade it shows at world point `p`.
 fn view_of(c: &Capturer, mesh: Mesh, mode: AnalysisMode, cam: Camera) -> impl Fn(Vec3) -> Option<u8> {
+    view_at(c, mesh, mode, cam, SIDE)
+}
+
+fn view_at(c: &Capturer, mesh: Mesh, mode: AnalysisMode, cam: Camera, side: u32) -> impl Fn(Vec3) -> Option<u8> {
     let scene = Scene {
         meshes: vec![SceneMesh::solid(Arc::new(mesh), Rgb(160, 165, 175))],
         radius: RADIUS,
         analysis: Some(SceneAnalysis { mode, colors: AnalysisColors::DEFAULT }),
         ..Default::default()
     };
-    let img = c.rgba(&scene, &cam, SIDE, SIDE).unwrap();
+    let img = c.rgba(&scene, &cam, side, side).unwrap();
     move |p| {
-        let (x, y, _) = cam.to_screen(p, f64::from(SIDE), f64::from(SIDE), RADIUS)?;
-        shade(pixel(&img, x as u32, y as u32))
+        let (x, y, _) = cam.to_screen(p, f64::from(side), f64::from(side), RADIUS)?;
+        shade(pixel_at(&img, side, x as u32, y as u32))
     }
 }
 
@@ -278,7 +286,10 @@ fn isophotes_bend_but_do_not_break_where_a_rod_meets_its_round_end() {
     mesh.tri_face = vec![0; mesh.triangles.len()];
 
     let (light, stripes) = (Vec3::new(2.0, -1.0, 2.0).normalized().unwrap(), 6.0);
-    let shown = view_of(c, mesh, AnalysisMode::Isophotes { stripes, light }, camera());
+    // Just past the join a stripe can cross the 200 px picture's pixel at the
+    // probe. A supersampled picture then gives that pixel both shades. Resolve
+    // the same places more finely, keeping the black and white thresholds.
+    let shown = view_at(c, mesh, AnalysisMode::Isophotes { stripes, light }, camera(), 4 * SIDE);
     let (mut black, mut white, mut bent) = (0, 0, 0);
     for step in -26..=26 {
         // Across the side the front view sees.

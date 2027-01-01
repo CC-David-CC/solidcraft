@@ -2866,13 +2866,19 @@ fn cmd_mcp(args: &[String]) -> Result<(), String> {
             "solidcraft mcp: the agent can use every folder you can (--allow-path DIR limits it to that folder; repeat it for more)"
         );
     }
+    let open_path_host = || solidcraft_gpu::path::host().map_err(|e| e.to_string());
+    let with_renderer = |mut headless: solidcraft_mcp::Headless| -> Result<solidcraft_mcp::Headless, String> {
+        if render_gpu {
+            headless.session.register_render_job_host(open_path_host()?).map_err(|e| e.to_string())?;
+            Ok(headless)
+        } else {
+            Ok(headless.with_path_host(open_path_host))
+        }
+    };
     let fresh = || -> Result<solidcraft_mcp::Headless, String> {
         let mut headless = solidcraft_mcp::Headless::default();
         headless.session.param_check = param_check;
-        if render_gpu {
-            headless.session.register_render_job_host(solidcraft_gpu::path::host().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        }
-        Ok(headless)
+        with_renderer(headless)
     };
     if let Some(http @ McpHttpArgs { session_designs: true, .. }) = http {
         let step_log = solidcraft_mcp::StepLog::named(flag(args, solidcraft_mcp::STEP_LOG_FLAG)).map_err(|e| format!("mcp: {e}"))?;
@@ -2903,13 +2909,7 @@ fn cmd_mcp(args: &[String]) -> Result<(), String> {
             }
             Box::new(remote)
         }
-        (None, Some(path)) => {
-            let mut headless = solidcraft_mcp::Headless::new(load_checked(path, param_check)?);
-            if render_gpu {
-                headless.session.register_render_job_host(solidcraft_gpu::path::host().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-            }
-            Box::new(headless)
-        }
+        (None, Some(path)) => Box::new(with_renderer(solidcraft_mcp::Headless::new(load_checked(path, param_check)?))?),
         (None, None) => {
             let auto = !args.iter().any(|a| a == "--headless");
             if auto && let Some(port) = discover_app() {

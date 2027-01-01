@@ -1008,6 +1008,31 @@ pub fn host_executor(max_dimension: u32, depth: bool, samples: u32) -> Result<Ex
     })
 }
 
+fn control_needs_path(app: &SolveApp, req: &crate::control::ControlRequest) -> bool {
+    if !matches!(req.method.as_str(), "engine.execute" | "command") {
+        return false;
+    }
+    let id = req.params.get("command").or_else(|| req.params.get("id")).and_then(serde_json::Value::as_str);
+    id.is_some_and(|id| app.session.needs_gpu_path(id, req.params.get("params").unwrap_or(&serde_json::Value::Null)))
+}
+
+/// A connected client can request an image without opening the Render workspace.
+/// Use the selected adapter's existing worker, crash marker and memory policy.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn prepare_control_path(app: &mut SolveApp, req: &mut crate::control::ControlRequest) {
+    if control_needs_path(app, req) {
+        app.render_workspace.start_deferred_path_host();
+        if matches!(app.render_workspace.path_host, PathHost::Preparing(..)) {
+            // This job must never land in a tab the user opened during setup.
+            req.design = Some(app.session.document_id.clone());
+        }
+    }
+}
+
+pub(crate) fn waiting_for_control_path(app: &SolveApp, req: &crate::control::ControlRequest) -> bool {
+    matches!(app.render_workspace.path_host, PathHost::Preparing(..)) && control_needs_path(app, req)
+}
+
 /// Whether the GPU path tracer is wanted now: Render is open with the GPU path image method.
 /// Its setup compiles a large shader that some Vulkan drivers take gigabytes and minutes over,
 /// so Render with the Raster or CPU method never starts it (#9041).

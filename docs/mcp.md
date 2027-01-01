@@ -28,7 +28,7 @@ drive SolidCraft:
 |---|---|---|
 | **Auto (default)** | `uvx solidcraft mcp` or `solidcraft-cli mcp` | Everyday use with an external coding agent. Bridges to the running desktop app if **Preferences → Assistant → Agents through MCP → Let AI agents connect** is on; otherwise starts a headless session and upgrades to the app on the next call as long as no design work has happened yet. |
 | **Bridged (explicit)** | `solidcraft-cli mcp --connect 127.0.0.1:7878` | Watch an agent model live in a specific desktop window (`solidcraft --control 7878`), or start the MCP server before launching SolidCraft without falling back to headless. Supports window screenshots, selection context, and desktop app management tools. |
-| **Headless** | `solidcraft-cli mcp --headless` (or `--in part.sc`) | Deterministic automation, CI, multi-part batch generation, or machines without a desktop window. Runs in-process with no GUI; add `--structured` for programmatic clients and `--render-gpu` when headless GPU render jobs are needed. |
+| **Headless** | `solidcraft-cli mcp --headless` (or `--in part.sc`) | Deterministic automation, CI, multi-part batch generation, or machines without a desktop window. Runs in-process with no GUI; add `--structured` for programmatic clients and `--render-gpu` to prepare GPU render jobs at startup. |
 
 ## Start it
 
@@ -569,7 +569,9 @@ External MCP clients connected to the desktop app can also use:
 
 Several clients can share one window, each through its own `solidcraft-cli mcp` process. After a
 client makes a design with `new_design` and `new_tab: true` (or `file.new` with `new_tab: true`
-through `execute` or `call_command`), or shows one with `document.activate`, that tab is its own.
+through `execute` or `call_command`), opens a file with `open` or `doc.open`, or shows a design with
+`document.activate`, its calls follow the returned `document_id`. Opening a file already in the
+window returns that tab's ID. This also works when the file opens in the background.
 A call to a tool that takes `document` and names none (`execute`, `batch`, `save`, `export`,
 `inspect_design` and the others that list it) then acts on that tab, not on a tab that another
 client or the person showed since. When that tab has been closed, such a call is refused and says
@@ -580,7 +582,7 @@ design is then the client's own. When that design has unsaved changes, `new_desi
 `doc.recover` leave it open and open theirs in a tab beside it: `kept_open` in the reply names the
 design left open, and the new one is the client's own.
 
-Until then, and after any other change of tab or of the design shown (`open`, `documents` `new` or
+Until then, and after a tab change that returns no ID (an older window's `open`, `documents` `new` or
 `switch`, `view.next_tab`, Edit in Place, a `batch` with such a step, such a call that failed or is
 still running; a `documents` call the app refused changed nothing, so the tab stays), its calls act on the tab shown, as before. Only a call that would drop that tab's
 unsaved changes (a revert, a close with `discard`) is not run
@@ -1485,7 +1487,13 @@ or `config.table` without `reply: "short"` when the full records are needed.
     `open`, `file.import`, and `new_tab: true` are refused unless `rollback: false`), and relative
     file paths resolve against the app's working directory rather than the MCP server's—always pass
     absolute paths.
-  - `--render-gpu` is for headless sessions only and is refused with `--connect`.
+  - To render a saved GPU shot, use `execute` with `render.preflight` and the shot's
+    `setup` name. A native session prepares its path tracer on this first request.
+    `render.start` and `render.batch` also trigger setup for a GPU request. Querying
+    `render.backends` lists only installed executors and leaves the device alone.
+    Shader compilation can take minutes. A failed GPU request leaves CPU jobs available.
+    Use `--render-gpu` to prepare the headless device in advance. With `--connect`
+    the desktop app owns its adapter and the flag is refused.
 - **File path refused (`outside the folders this agent may use`).** The server was started with
   `--allow-path`, which limits the agent to those folders. The server's working directory
   is not one of them, and hidden files or folders (`.git`, `.env`, etc.) inside a design

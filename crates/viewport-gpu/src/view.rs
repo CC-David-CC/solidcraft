@@ -24,6 +24,7 @@ pub mod bead_texture;
 pub use ao::GroundAo;
 mod cell_occlusion;
 mod clouds;
+mod depth_scale;
 mod edges;
 mod gl_shader;
 mod gpu_cull;
@@ -3933,6 +3934,7 @@ pub struct Renderer {
     linear_out: bool,
     /// [`slope_gain`] of the device's backend, which the shaders' own slope pushes take as well.
     slope_gain: f32,
+    depth_scales: depth_scale::Pipelines,
     moving_uniform: wgpu::Buffer,
     moving_bind: wgpu::BindGroup,
     product: Batches,
@@ -4025,6 +4027,7 @@ fn fs() -> @location(0) vec4<f32> {
 /// another tile has been prepared. Pipelines and uniforms are still shared by the renderer.
 #[derive(Default)]
 struct Picture {
+    depth_scale: depth_scale::Scale,
     /// The cached picture contains only transparent product highlights.
     product_highlights: bool,
     model: Batches,
@@ -4622,6 +4625,7 @@ impl Renderer {
             ],
         });
         let reversed = t.reversed_depth();
+        let scaled = depth_scale::Builder::default();
         let gain = slope_gain(device.adapter_info().backend);
         let depth = |compare: wgpu::CompareFunction, write: bool| -> Option<wgpu::DepthStencilState> {
             t.depth.map(|format| wgpu::DepthStencilState {
@@ -4654,76 +4658,90 @@ impl Renderer {
                         blend: Option<wgpu::BlendState>| {
             let (ds, push) = split_push(ds);
             let push = face_push(push);
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState { module: &module, entry_point: Some(vs), buffers: &[Some(buf)], compilation_options: push_options(&push) },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
-                depth_stencil: ds,
-                multisample: wgpu::MultisampleState { count: t.samples.max(1), mask: !0, alpha_to_coverage_enabled: false },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(fs),
-                    targets: &[Some(wgpu::ColorTargetState { format: t.format, blend, write_mask: wgpu::ColorWrites::ALL })],
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+            scaled.create(
+                device,
+                &wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState {
+                        module: &module,
+                        entry_point: Some(vs),
+                        buffers: &[Some(buf)],
+                        compilation_options: push_options(&push),
+                    },
+                    primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
+                    depth_stencil: ds,
+                    multisample: wgpu::MultisampleState { count: t.samples.max(1), mask: !0, alpha_to_coverage_enabled: false },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &module,
+                        entry_point: Some(fs),
+                        targets: &[Some(wgpu::ColorTargetState { format: t.format, blend, write_mask: wgpu::ColorWrites::ALL })],
+                        compilation_options: Default::default(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                },
+            )
         };
         let alpha = Some(wgpu::BlendState::ALPHA_BLENDING);
         let see_through_depth = || split_push(pushed(wgpu::CompareFunction::LessEqual, false, SEE_THROUGH_BIAS));
         let glass = |label: &str, cull: wgpu::Face| {
             let (ds, push) = see_through_depth();
             let push = face_push(push);
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("vs_tri"),
-                    buffers: &[Some(tri_layout())],
-                    compilation_options: push_options(&push),
+            scaled.create(
+                device,
+                &wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState {
+                        module: &module,
+                        entry_point: Some("vs_tri"),
+                        buffers: &[Some(tri_layout())],
+                        compilation_options: push_options(&push),
+                    },
+                    primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: Some(cull), ..Default::default() },
+                    depth_stencil: ds,
+                    multisample: wgpu::MultisampleState { count: t.samples.max(1), mask: !0, alpha_to_coverage_enabled: false },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &module,
+                        entry_point: Some("fs_tri"),
+                        targets: &[Some(wgpu::ColorTargetState { format: t.format, blend: alpha, write_mask: wgpu::ColorWrites::ALL })],
+                        compilation_options: Default::default(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
                 },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: Some(cull), ..Default::default() },
-                depth_stencil: ds,
-                multisample: wgpu::MultisampleState { count: t.samples.max(1), mask: !0, alpha_to_coverage_enabled: false },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some("fs_tri"),
-                    targets: &[Some(wgpu::ColorTargetState { format: t.format, blend: alpha, write_mask: wgpu::ColorWrites::ALL })],
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+            )
         };
         // See-through instanced meshes: blended, depth tested, not written; `cull` for glass.
         let placed_see_through = [Some(shared_layout()), Some(instance_layout())];
         let see_through = |label: &str, source: TriSource, cull: Option<wgpu::Face>| {
             let (ds, push) = see_through_depth();
             let push = face_push(push);
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some(source.entry()),
-                    buffers: &placed_see_through,
-                    compilation_options: push_options(&push),
+            scaled.create(
+                device,
+                &wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState {
+                        module: &module,
+                        entry_point: Some(source.entry()),
+                        buffers: &placed_see_through,
+                        compilation_options: push_options(&push),
+                    },
+                    primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: cull, ..Default::default() },
+                    depth_stencil: ds,
+                    multisample: wgpu::MultisampleState { count: t.samples.max(1), mask: !0, alpha_to_coverage_enabled: false },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &module,
+                        entry_point: Some(&source.fragment("fs_tri")),
+                        targets: &[Some(wgpu::ColorTargetState { format: t.format, blend: alpha, write_mask: wgpu::ColorWrites::ALL })],
+                        compilation_options: Default::default(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
                 },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: cull, ..Default::default() },
-                depth_stencil: ds,
-                multisample: wgpu::MultisampleState { count: t.samples.max(1), mask: !0, alpha_to_coverage_enabled: false },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(&source.fragment("fs_tri")),
-                    targets: &[Some(wgpu::ColorTargetState { format: t.format, blend: alpha, write_mask: wgpu::ColorWrites::ALL })],
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+            )
         };
         let image_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sc_image"),
@@ -4753,31 +4771,34 @@ impl Renderer {
         });
         const IA: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32, 3 => Uint32];
         let image = || {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("sc_image"),
-                layout: Some(&image_layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("vs_img"),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: IMG_SIZE as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &IA,
-                    })],
-                    compilation_options: Default::default(),
+            scaled.create(
+                device,
+                &wgpu::RenderPipelineDescriptor {
+                    label: Some("sc_image"),
+                    layout: Some(&image_layout),
+                    vertex: wgpu::VertexState {
+                        module: &module,
+                        entry_point: Some("vs_img"),
+                        buffers: &[Some(wgpu::VertexBufferLayout {
+                            array_stride: IMG_SIZE as u64,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &IA,
+                        })],
+                        compilation_options: Default::default(),
+                    },
+                    primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
+                    depth_stencil: depth(wgpu::CompareFunction::LessEqual, false),
+                    multisample: wgpu::MultisampleState { count: t.samples.max(1), mask: !0, alpha_to_coverage_enabled: false },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &module,
+                        entry_point: Some("fs_img"),
+                        targets: &[Some(wgpu::ColorTargetState { format: t.format, blend: alpha, write_mask: wgpu::ColorWrites::ALL })],
+                        compilation_options: Default::default(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
                 },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
-                depth_stencil: depth(wgpu::CompareFunction::LessEqual, false),
-                multisample: wgpu::MultisampleState { count: t.samples.max(1), mask: !0, alpha_to_coverage_enabled: false },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some("fs_img"),
-                    targets: &[Some(wgpu::ColorTargetState { format: t.format, blend: alpha, write_mask: wgpu::ColorWrites::ALL })],
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+            )
         };
         let access_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sc_access"),
@@ -4800,27 +4821,30 @@ impl Renderer {
             immediate_size: 0,
         });
         let ground_ao = || {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("sc_ground_ao"),
-                layout: Some(&solid_layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("vs_tri"),
-                    buffers: &[Some(tri_layout())],
-                    compilation_options: Default::default(),
+            scaled.create(
+                device,
+                &wgpu::RenderPipelineDescriptor {
+                    label: Some("sc_ground_ao"),
+                    layout: Some(&solid_layout),
+                    vertex: wgpu::VertexState {
+                        module: &module,
+                        entry_point: Some("vs_tri"),
+                        buffers: &[Some(tri_layout())],
+                        compilation_options: Default::default(),
+                    },
+                    primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+                    depth_stencil: depth(wgpu::CompareFunction::LessEqual, false),
+                    multisample: wgpu::MultisampleState { count: t.samples.max(1), ..Default::default() },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &module,
+                        entry_point: Some("fs_ground_ao"),
+                        targets: &[Some(wgpu::ColorTargetState { format: t.format, blend: alpha, write_mask: wgpu::ColorWrites::ALL })],
+                        compilation_options: Default::default(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
                 },
-                primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
-                depth_stencil: depth(wgpu::CompareFunction::LessEqual, false),
-                multisample: wgpu::MultisampleState { count: t.samples.max(1), ..Default::default() },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some("fs_ground_ao"),
-                    targets: &[Some(wgpu::ColorTargetState { format: t.format, blend: alpha, write_mask: wgpu::ColorWrites::ALL })],
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+            )
         };
         let built = [Some(tri_layout())];
         let evaluated = [Some(planned_layout()), Some(color_layout())];
@@ -4830,35 +4854,38 @@ impl Renderer {
             let fs = source.fragment(fs);
             let (ds, push) = split_push(ds);
             let push = face_push(push);
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&solid_layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some(source.entry()),
-                    buffers: match source {
-                        TriSource::Built => &built[..],
-                        TriSource::Planned => &evaluated[..],
-                        TriSource::Instanced | TriSource::InstancedFlat => &placed[..],
+            scaled.create(
+                device,
+                &wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&solid_layout),
+                    vertex: wgpu::VertexState {
+                        module: &module,
+                        entry_point: Some(source.entry()),
+                        buffers: match source {
+                            TriSource::Built => &built[..],
+                            TriSource::Planned => &evaluated[..],
+                            TriSource::Instanced | TriSource::InstancedFlat => &placed[..],
+                        },
+                        compilation_options: push_options(&push),
                     },
-                    compilation_options: push_options(&push),
+                    primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: cull, ..Default::default() },
+                    depth_stencil: ds,
+                    multisample: wgpu::MultisampleState { count: t.samples.max(1), mask: !0, alpha_to_coverage_enabled: false },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &module,
+                        entry_point: Some(&fs),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: t.format,
+                            blend: None,
+                            write_mask: if colour { wgpu::ColorWrites::ALL } else { wgpu::ColorWrites::empty() },
+                        })],
+                        compilation_options: Default::default(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
                 },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: cull, ..Default::default() },
-                depth_stencil: ds,
-                multisample: wgpu::MultisampleState { count: t.samples.max(1), mask: !0, alpha_to_coverage_enabled: false },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(&fs),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: t.format,
-                        blend: None,
-                        write_mask: if colour { wgpu::ColorWrites::ALL } else { wgpu::ColorWrites::empty() },
-                    })],
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+            )
         };
         let solid = |label: &str, fs: &str, cull: Option<wgpu::Face>, ds: Option<wgpu::DepthStencilState>, source: TriSource| {
             solid_writes(label, fs, cull, ds, source, true)
@@ -4958,26 +4985,29 @@ impl Renderer {
         // The frame is premultiplied (drawn over transparent black), so it goes over the
         // viewport's background premultiplied; the viewport's depth is left as it is.
         let blit = |entry: &str, samples: u32, depth_stencil: Option<wgpu::DepthStencilState>| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("sc_ssaa"),
-                layout: Some(&ss_layout),
-                vertex: wgpu::VertexState { module: &ss_module, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
-                depth_stencil,
-                multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
-                fragment: Some(wgpu::FragmentState {
-                    module: &ss_module,
-                    entry_point: Some(entry),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: t.format,
-                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+            scaled.create(
+                device,
+                &wgpu::RenderPipelineDescriptor {
+                    label: Some("sc_ssaa"),
+                    layout: Some(&ss_layout),
+                    vertex: wgpu::VertexState { module: &ss_module, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },
+                    primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
+                    depth_stencil,
+                    multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &ss_module,
+                        entry_point: Some(entry),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: t.format,
+                            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                        compilation_options: Default::default(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                },
+            )
         };
         let pass_depth = window_depth(wgpu::CompareFunction::Always);
         let blits = || {
@@ -4988,7 +5018,7 @@ impl Renderer {
                 blit("fs", 1, None),
             )
         };
-        let oit = || oit::Pipelines::new(device, &module, &layout, t.format, t.depth, t.samples);
+        let oit = || oit::Pipelines::new(device, &module, &layout, t.format, t.depth, t.samples, &scaled);
         let resets = || (window.reversed_depth().then(|| depth_reset_pipeline(device, window)).flatten(), stencil_set_pipeline(device, t));
         let opaque = || pushed(wgpu::CompareFunction::Less, true, FACE_BIAS);
         // One job per fragment shader, the costly part: wgpu compiles a shader for the first
@@ -5064,27 +5094,30 @@ impl Renderer {
             (
                 pipeline("sc_pbr", "vs_pbr", "fs_pbr", pbr_layout(), opaque(), None),
                 pipeline("sc_pbr_palette", "vs_pbr_palette", "fs_pbr", tri_layout(), opaque(), None),
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("sc_pbr_instanced"),
-                    layout: Some(&layout),
-                    vertex: wgpu::VertexState {
-                        module: &module,
-                        entry_point: Some("vs_pbr_inst"),
-                        buffers: &[Some(shared_layout()), Some(instance_layout())],
-                        compilation_options: push_options(&push),
+                scaled.create(
+                    device,
+                    &wgpu::RenderPipelineDescriptor {
+                        label: Some("sc_pbr_instanced"),
+                        layout: Some(&layout),
+                        vertex: wgpu::VertexState {
+                            module: &module,
+                            entry_point: Some("vs_pbr_inst"),
+                            buffers: &[Some(shared_layout()), Some(instance_layout())],
+                            compilation_options: push_options(&push),
+                        },
+                        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
+                        depth_stencil: instanced_depth,
+                        multisample: wgpu::MultisampleState { count: t.samples.max(1), mask: !0, alpha_to_coverage_enabled: false },
+                        fragment: Some(wgpu::FragmentState {
+                            module: &module,
+                            entry_point: Some("fs_pbr"),
+                            targets: &[Some(wgpu::ColorTargetState { format: t.format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                            compilation_options: Default::default(),
+                        }),
+                        multiview_mask: None,
+                        cache: None,
                     },
-                    primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
-                    depth_stencil: instanced_depth,
-                    multisample: wgpu::MultisampleState { count: t.samples.max(1), mask: !0, alpha_to_coverage_enabled: false },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &module,
-                        entry_point: Some("fs_pbr"),
-                        targets: &[Some(wgpu::ColorTargetState { format: t.format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
-                        compilation_options: Default::default(),
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                }),
+                ),
             )
         };
         let lines = || {
@@ -5119,7 +5152,7 @@ impl Renderer {
         let guide_trans = || pipeline("sc_guide_trans", "vs_tri", "fs_tri_all", tri_layout(), depth(wgpu::CompareFunction::LessEqual, false), alpha);
         // Each job on a thread of its own where the device allows it: D3D12 compiles every shader
         // as its pipeline is made, which took seconds one after another (#4860).
-        crate::concurrent::scope(device, |jobs| {
+        let mut renderer = crate::concurrent::scope(device, |jobs| {
             let tris = jobs.spawn(tris);
             let caps = jobs.spawn(caps);
             let flat = jobs.spawn(flat);
@@ -5175,27 +5208,30 @@ impl Renderer {
                 let pipe_with = |label: &str, vs: &str, fs: &str, depth_stencil: Option<wgpu::DepthStencilState>, blend: Option<wgpu::BlendState>| {
                     let (depth_stencil, push) = split_push(depth_stencil);
                     let push = face_push(push);
-                    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                        label: Some(label),
-                        layout: Some(&layout),
-                        vertex: wgpu::VertexState {
-                            module: &module,
-                            entry_point: Some(vs),
-                            buffers: &[Some(edges::instance_layout())],
-                            compilation_options: push_options(&push),
+                    scaled.create(
+                        device,
+                        &wgpu::RenderPipelineDescriptor {
+                            label: Some(label),
+                            layout: Some(&layout),
+                            vertex: wgpu::VertexState {
+                                module: &module,
+                                entry_point: Some(vs),
+                                buffers: &[Some(edges::instance_layout())],
+                                compilation_options: push_options(&push),
+                            },
+                            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
+                            depth_stencil,
+                            multisample: wgpu::MultisampleState { count: t.samples.max(1), mask: !0, alpha_to_coverage_enabled: false },
+                            fragment: Some(wgpu::FragmentState {
+                                module: &module,
+                                entry_point: Some(fs),
+                                targets: &[Some(wgpu::ColorTargetState { format: t.format, blend, write_mask: wgpu::ColorWrites::ALL })],
+                                compilation_options: Default::default(),
+                            }),
+                            multiview_mask: None,
+                            cache: None,
                         },
-                        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
-                        depth_stencil,
-                        multisample: wgpu::MultisampleState { count: t.samples.max(1), mask: !0, alpha_to_coverage_enabled: false },
-                        fragment: Some(wgpu::FragmentState {
-                            module: &module,
-                            entry_point: Some(fs),
-                            targets: &[Some(wgpu::ColorTargetState { format: t.format, blend, write_mask: wgpu::ColorWrites::ALL })],
-                            compilation_options: Default::default(),
-                        }),
-                        multiview_mask: None,
-                        cache: None,
-                    })
+                    )
                 };
                 let pipe = |label: &str, vs: &str, compare: wgpu::CompareFunction| pipe_with(label, vs, "fs_line", depth(compare, false), alpha);
                 edges::Pipelines {
@@ -5320,13 +5356,16 @@ impl Renderer {
                 bind,
                 linear_out: t.format.is_srgb(),
                 slope_gain: gain,
+                depth_scales: depth_scale::Pipelines::default(),
                 moving_uniform,
                 moving_bind,
                 product: Batches::default(),
                 empty: Batches::default(),
                 preview: Batches::default(),
             }
-        })
+        });
+        renderer.depth_scales = scaled.finish();
+        renderer
     }
 }
 
@@ -5965,6 +6004,7 @@ impl Renderer {
             return;
         }
         res.pic.cached = None;
+        res.pic.depth_scale = depth_scale::Scale::Native;
         if cb.product {
             let _ = res.prepare_product_geometry(device, queue, cb);
             res.product.sort_glass(queue, cb.back);
@@ -6016,11 +6056,6 @@ impl Renderer {
         match &cb.moving {
             Some(mv) => {
                 res.pic.moving.sort_glass(queue, local_direction(&mv.transform, cb.back));
-                queue.write_buffer(
-                    &res.moving_uniform,
-                    0,
-                    &uniform_bytes_moved(cb, res.linear_out, res.target.reversed_depth(), res.slope_gain, mv.transform),
-                );
                 res.pic.moving_on = true;
             }
             // The drag is over: its buffers go.
@@ -6068,6 +6103,11 @@ impl Renderer {
         // supersampling gain too small, or the device's refusal) is known only once it is asked
         // for. A frame drawn straight into the window's pass leaves nothing out.
         let own = res.own_frame(device, encoder, cb, see_through);
+        // Measure after allocation. A texture or memory limit may reduce the requested scale.
+        let gain = res.slope_gain * res.pic.depth_scale.factor();
+        if let Some(mv) = &cb.moving {
+            queue.write_buffer(&res.moving_uniform, 0, &uniform_bytes_moved(cb, res.linear_out, res.target.reversed_depth(), gain, mv.transform));
+        }
         // While the view moves, the placements the last frame drawn hid are left out: only with
         // the pyramid that frame built (`frames` counts the frames drawn so far), for the picture
         // it was built from, and by a frame drawn into a frame of its own.
@@ -6118,11 +6158,7 @@ impl Renderer {
             res.pic.ground_ao_for = cb.ground;
         }
         res.prepare_shadow(device, queue, encoder, cb);
-        queue.write_buffer(
-            &res.uniform,
-            0,
-            &uniform_bytes(cb, cb.size_px[0], cb.size_px[1], res.linear_out, res.target.reversed_depth(), res.slope_gain),
-        );
+        queue.write_buffer(&res.uniform, 0, &uniform_bytes(cb, cb.size_px[0], cb.size_px[1], res.linear_out, res.target.reversed_depth(), gain));
         if let Some(a) = &cb.access
             && a.version != res.access_version
         {
@@ -6300,7 +6336,7 @@ impl Renderer {
         pass.set_bind_group(0, &res.bind, &[]);
         let tris = |pass: &mut wgpu::RenderPass<'static>, p: &wgpu::RenderPipeline, b: &Option<Batch>| {
             if let Some(b) = b {
-                pass.set_pipeline(p);
+                pass.set_pipeline(res.at_scale(p));
                 for (buffer, count) in &b.parts {
                     pass.set_vertex_buffer(0, buffer.slice(..));
                     pass.draw(0..*count, 0..1);
@@ -6310,7 +6346,7 @@ impl Renderer {
         };
         let lines = |pass: &mut wgpu::RenderPass<'static>, p: &wgpu::RenderPipeline, b: &Option<Batch>| {
             if let Some(b) = b {
-                pass.set_pipeline(p);
+                pass.set_pipeline(res.at_scale(p));
                 for (buffer, count) in &b.parts {
                     pass.set_vertex_buffer(0, buffer.slice(..));
                     pass.draw(0..6, 0..*count);
@@ -6330,7 +6366,7 @@ impl Renderer {
             for key in &b.block_order {
                 let Some(block) = b.blocks.get(key) else { continue };
                 if block.class(class).is_some() {
-                    pass.set_pipeline(p);
+                    pass.set_pipeline(res.at_scale(p));
                     block.draw(pass, class, tally);
                 }
             }
@@ -6371,7 +6407,7 @@ impl Renderer {
                 if counting { d.closed && matches!(d.class, TriClass::Opaque | TriClass::Glass) } else { d.class == TriClass::Opaque }
             };
             for d in b.planned.iter().filter(drawn) {
-                pass.set_pipeline(p);
+                pass.set_pipeline(res.at_scale(p));
                 pass.set_vertex_buffer(0, d.mesh.vertices.slice(..));
                 pass.set_vertex_buffer(1, d.colors.slice(..));
                 pass.set_index_buffer(d.mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -6382,9 +6418,9 @@ impl Renderer {
         // Instanced meshes, with the pipeline for smooth and for flat triangles.
         let instanced =
             |pass: &mut wgpu::RenderPass<'static>, smooth: &wgpu::RenderPipeline, flat: &wgpu::RenderPipeline, b: &Batches, counting: bool| {
-                b.draw_instanced(pass, InstanceLook::Opaque, counting, smooth, flat, tally);
+                b.draw_instanced(pass, InstanceLook::Opaque, counting, res.at_scale(smooth), res.at_scale(flat), tally);
                 if counting {
-                    b.draw_instanced(pass, InstanceLook::Glass, true, smooth, flat, tally);
+                    b.draw_instanced(pass, InstanceLook::Glass, true, res.at_scale(smooth), res.at_scale(flat), tally);
                 }
             };
         // Whole highlighted bodies: the model's own evaluated plan triangles, drawn again in a
@@ -6394,7 +6430,7 @@ impl Renderer {
                 let address = Arc::as_ptr(plan).cast::<()>() as usize;
                 for d in &m.planned {
                     let Some(part) = d.part_of(address) else { continue };
-                    pass.set_pipeline(p);
+                    pass.set_pipeline(res.at_scale(p));
                     pass.set_vertex_buffer(0, d.mesh.vertices.slice(..));
                     pass.set_vertex_buffer(1, d.colors.slice(..));
                     pass.set_index_buffer(d.mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -6408,7 +6444,7 @@ impl Renderer {
             for r in refs {
                 let Some(block) = m.blocks.get(&r.block) else { continue };
                 let Some(vertices) = &block.vertices else { continue };
-                pass.set_pipeline(p);
+                pass.set_pipeline(res.at_scale(p));
                 pass.set_vertex_buffer(0, vertices.slice(..));
                 for run in &r.tris {
                     pass.draw(run.clone(), 0..1);
@@ -6523,7 +6559,8 @@ impl Renderer {
         }
         in_moving(pass, &|pass, mv| tris(pass, &res.pbr, &mv.pbr));
         block_class(pass, &res.pbr_palette, TriClass::Pbr);
-        m.draw_instanced(pass, InstanceLook::Pbr, false, &res.pbr_instanced, &res.pbr_instanced, tally);
+        let pbr = res.at_scale(&res.pbr_instanced);
+        m.draw_instanced(pass, InstanceLook::Pbr, false, pbr, pbr, tally);
         // Whole-body tints first, so a face or an edge highlighted over the body (in `h.tris`
         // and `h.lines`) keeps its own colour, as it did when the body's triangles were built
         // into the same list before them.
@@ -6713,7 +6750,7 @@ impl Renderer {
             // And the instanced bodies' edges.
             let edge_depth = |pass: &mut wgpu::RenderPass<'static>, b: &Batches| {
                 if let (Some(e), Some(p)) = (&b.edges, &res.edge_pipes) {
-                    e.draw_uncounted(pass, &p.depth);
+                    e.draw_uncounted(pass, res.at_scale(&p.depth));
                 }
             };
             edge_depth(pass, m);
@@ -6725,7 +6762,7 @@ impl Renderer {
         // See-through instanced meshes (placements back to front) with the rest of their kind.
         let see_through =
             |pass: &mut wgpu::RenderPass<'static>, look: InstanceLook, (smooth, flat): &(wgpu::RenderPipeline, wgpu::RenderPipeline), b: &Batches| {
-                b.draw_instanced(pass, look, false, smooth, flat, tally);
+                b.draw_instanced(pass, look, false, res.at_scale(smooth), res.at_scale(flat), tally);
             };
         // The preview has its own palette, including each new body's opacity.
         let preview_glass = |pass: &mut wgpu::RenderPass<'static>, pipeline: &wgpu::RenderPipeline| {
@@ -6808,10 +6845,14 @@ impl Renderer {
 
     /// Each visible layer's see-through surfaces in the order-independent transparency
     /// targets, with that layer's palette and uniform.
+    fn at_scale<'a>(&'a self, pipeline: &'a wgpu::RenderPipeline) -> &'a wgpu::RenderPipeline {
+        self.depth_scales.pick(pipeline, self.pic.depth_scale)
+    }
+
     fn draw_see_through(&self, cb: &Frame, pass: &mut wgpu::RenderPass<'static>, p: &oit::Pipelines, tally: &Tally) {
-        Self::see_through_of(&self.pic.model, scene_bind(&self.pic.model, &self.bind), pass, p, tally);
+        self.see_through_of(&self.pic.model, scene_bind(&self.pic.model, &self.bind), pass, p, tally);
         if self.pic.moving_on {
-            Self::see_through_of(&self.pic.moving, scene_bind(&self.pic.moving, &self.moving_bind), pass, p, tally);
+            self.see_through_of(&self.pic.moving, scene_bind(&self.pic.moving, &self.moving_bind), pass, p, tally);
         }
         // The live preview's see-through bodies: its glass alone, which is all the sorted path
         // draws of it too, so both paths show the same preview.
@@ -6819,7 +6860,7 @@ impl Renderer {
             && let Some(glass) = &self.preview.glass
         {
             pass.set_bind_group(0, scene_bind(&self.preview, &self.bind), &[]);
-            pass.set_pipeline(&p.built);
+            pass.set_pipeline(self.at_scale(&p.built));
             for (buffer, count) in &glass.parts {
                 pass.set_vertex_buffer(0, buffer.slice(..));
                 pass.draw(0..*count, 0..1);
@@ -6829,9 +6870,9 @@ impl Renderer {
     }
 
     /// One scene's see-through surfaces, drawn with `bind` (see [`Renderer::draw_see_through`]).
-    fn see_through_of(m: &Batches, bind: &wgpu::BindGroup, pass: &mut wgpu::RenderPass<'static>, p: &oit::Pipelines, tally: &Tally) {
+    fn see_through_of(&self, m: &Batches, bind: &wgpu::BindGroup, pass: &mut wgpu::RenderPass<'static>, p: &oit::Pipelines, tally: &Tally) {
         pass.set_bind_group(0, bind, &[]);
-        pass.set_pipeline(&p.built);
+        pass.set_pipeline(self.at_scale(&p.built));
         for batch in [&m.glass, &m.trans].into_iter().flatten() {
             for (buffer, count) in &batch.parts {
                 pass.set_vertex_buffer(0, buffer.slice(..));
@@ -6850,7 +6891,7 @@ impl Renderer {
         // Faded and see-through bodies drawn from their plans.
         let mut planned = m.planned.iter().filter(|d| d.class != TriClass::Opaque).peekable();
         if planned.peek().is_some() {
-            pass.set_pipeline(&p.planned);
+            pass.set_pipeline(self.at_scale(&p.planned));
             for d in planned {
                 pass.set_vertex_buffer(0, d.mesh.vertices.slice(..));
                 pass.set_vertex_buffer(1, d.colors.slice(..));
@@ -6860,7 +6901,7 @@ impl Renderer {
             }
         }
         for look in [InstanceLook::Pbr, InstanceLook::Faded, InstanceLook::Glass] {
-            m.draw_instanced(pass, look, false, &p.instanced, &p.instanced_flat, tally);
+            m.draw_instanced(pass, look, false, self.at_scale(&p.instanced), self.at_scale(&p.instanced_flat), tally);
         }
     }
 }
@@ -7064,6 +7105,9 @@ impl Renderer {
             }
         }
         self.pic.ss.as_ref()?;
+        if !cb.product && !self.depth_scales.is_empty() {
+            self.pic.depth_scale = depth_scale::Scale::from_size(cb.size_px, size);
+        }
         Some(size)
     }
 
@@ -10081,8 +10125,9 @@ mod glass_tests {
     }
 
     /// A raised line lying on a sloping face shows its whole width however finely the frame is
-    /// supersampled. The faces' own push back shrinks with the frame's pixels, so a plain line
-    /// loses part of its width there (a Form's patch lines broke into dashes).
+    /// supersampled. At twice the display resolution a plain line used to
+    /// lose some of its width (a Form's patch lines broke into dashes).
+    /// Also check a wider stroke that really needs the lift at grazing angles.
     #[test]
     fn a_raised_line_on_a_sloping_face_stays_whole_when_supersampled() {
         let (_, device, queue) = match crate::open_headless(crate::test_env::policy()) {
@@ -10101,7 +10146,7 @@ mod glass_tests {
             OnTop,
         }
         let mut key = 0;
-        let mut drawn = |tilt: f32, ssaa: f32, line: Line| -> i64 {
+        let mut drawn = |tilt: f32, ssaa: f32, width: f32, line: Line| -> i64 {
             let slope = tilt.to_radians().tan();
             let normal = [0.0, -tilt.to_radians().sin(), tilt.to_radians().cos()];
             let mut scene = GpuScene::default();
@@ -10112,25 +10157,36 @@ mod glass_tests {
             let ends = [[-4.0, 0.4, 0.4 * slope], [4.0, 0.7, 0.7 * slope]];
             match line {
                 Line::None => {}
-                Line::Plain => scene.line(ends[0], ends[1], black, 1.4, false),
-                Line::Raised => scene.lifted_line(ends[0], ends[1], black, 1.4, [[0.0; 3]; 2]),
-                Line::OnTop => scene.line(ends[0], ends[1], black, 1.4, true),
+                Line::Plain => scene.line(ends[0], ends[1], black, width, false),
+                Line::Raised => scene.lifted_line(ends[0], ends[1], black, width, [[0.0; 3]; 2]),
+                Line::OnTop => scene.line(ends[0], ends[1], black, width, true),
             }
             key += 1;
             let mut frame = test_frame(scene, ssaa);
             frame.key = key;
             render_frame(&mut renderer, &device, &queue, &frame, true).as_chunks::<4>().0.iter().map(|p| i64::from(p[0])).sum()
         };
+        let corrected = device.adapter_info().backend == wgpu::Backend::Vulkan;
         for tilt in [0.0, 45.0, 70.0, 80.0] {
-            for ssaa in [1.0, 2.0] {
-                let bare = drawn(tilt, ssaa, Line::None);
-                let whole = bare - drawn(tilt, ssaa, Line::OnTop);
-                assert!(whole > 1000, "tilt {tilt}, {ssaa}x: the line itself ({whole})");
-                let raised = bare - drawn(tilt, ssaa, Line::Raised);
-                assert!(raised * 10 >= whole * 9, "tilt {tilt}, {ssaa}x: {raised} of {whole} drawn");
-                if tilt > 60.0 && ssaa > 1.0 {
-                    let plain = bare - drawn(tilt, ssaa, Line::Plain);
-                    assert!(plain * 10 < whole * 9, "tilt {tilt}, {ssaa}x: a plain line is whole too, so this shows nothing: {plain} of {whole}");
+            for ssaa in [1.0, 1.5, 2.0, 1.0] {
+                let mut check = |width| {
+                    let bare = drawn(tilt, ssaa, width, Line::None);
+                    let whole = bare - drawn(tilt, ssaa, width, Line::OnTop);
+                    assert!(whole > 1000, "tilt {tilt}, {ssaa}x: the line itself ({whole})");
+                    let raised = bare - drawn(tilt, ssaa, width, Line::Raised);
+                    assert!(raised * 10 >= whole * 9, "tilt {tilt}, {ssaa}x, width {width}: {raised} of {whole} drawn");
+                    let plain = bare - drawn(tilt, ssaa, width, Line::Plain);
+                    (plain, whole)
+                };
+                let (plain, whole) = check(1.4);
+                if corrected {
+                    assert!(plain * 10 >= whole * 9, "tilt {tilt}, {ssaa}x: a plain line lost width: {plain} of {whole}");
+                }
+                if tilt > 60.0 && ssaa == 2.0 {
+                    // A 2.8 px stroke reaches past the one display pixel of
+                    // depth bias. Lifting must still recover its full width.
+                    let (control, full) = if corrected { check(2.8) } else { (plain, whole) };
+                    assert!(control * 10 < full * 9, "tilt {tilt}, {ssaa}x: a plain line is whole too: {control} of {full}");
                 }
             }
         }

@@ -1010,9 +1010,9 @@ impl Tools for Agent {
         let refused_documents =
             name == "documents" && result["isError"] == true && self.backend.last_revisions() != crate::backend::Revisions::NoReply;
         if self.own_tabs && !self.backend.in_process() && turns_tab(name, args) && !refused_documents {
-            // The tab a successful reply names (`file.new` in a new tab, `document.activate`).
-            // Any other outcome leaves the tab unknown: a reply that names none (an open, which may
-            // land behind the tab shown; a switch; a batch), a call still running, or an error
+            // The tab a successful reply names (Open, New in a new tab, or Activate).
+            // A reply without an id (an older window's Open, a switch or a batch) leaves
+            // the tab unknown. So does a call still running, or an error
             // that may come after the tab changed (a batch step, a failed `expect`). Asking the app
             // which tab it shows would race with other clients, so later calls act on the tab
             // shown, as before.

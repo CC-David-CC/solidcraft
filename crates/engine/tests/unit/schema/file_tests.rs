@@ -826,10 +826,12 @@ fn doc_open_describes_the_opened_behind_keys_the_engine_leaves_out() {
     s.execute("solid.box", &json!({"length": 10, "width": 10, "height": 10})).unwrap_or_else(|e| panic!("{e}"));
     s.execute("file.save_as", &json!({"path": path})).unwrap_or_else(|e| panic!("{e}"));
     let design = s.execute("doc.open", &json!({"path": path})).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(design["document_id"], s.document_id, "{design}");
     assert!(design.get("background").is_none() && design.get("note").is_none(), "{design}");
 
     let described = s.execute("engine.describe", &json!({"command": "doc.open"})).unwrap_or_else(|e| panic!("{e}"));
     let output = &described["output"];
+    assert!(output["properties"]["document_id"].is_object(), "{output}");
     assert_eq!(output["properties"]["background"]["type"], "boolean", "{output}");
     assert!(output["properties"]["note"].is_object(), "{output}");
     let mut behind = design.clone();

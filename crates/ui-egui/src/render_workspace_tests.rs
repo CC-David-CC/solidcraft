@@ -1026,6 +1026,42 @@ mod async_path_host {
         h.frames(1);
     }
 
+    #[test]
+    fn control_waits_for_the_requested_gpu_without_switching_workspaces() {
+        let mut h = Harness::new();
+        let (finish, wait) = mpsc::channel();
+        h.app.render_workspace.defer_path_host("selected viewport".into(), move || {
+            wait.recv().map_err(|e| e.to_string())?;
+            job::ImageHost::with_executor(Arc::new(TestExecutor)).map_err(|e| e.to_string())
+        });
+        let (mut cpu, _rx) = crate::ControlRequest::new(
+            "engine.execute",
+            json!({"command":"render.preflight","params":{"settings":{
+                "width":8,"height":8,"job":{"method":"raster"}
+            }}}),
+        );
+        prepare_control_path(&mut h.app, &mut cpu);
+        assert!(matches!(h.app.render_workspace.path_host, PathHost::NotStarted));
+        let (mut req, reply) = crate::ControlRequest::new("engine.execute", json!({"command":"render.start","params":{"progressive":true}}));
+        prepare_control_path(&mut h.app, &mut req);
+        assert!(matches!(h.app.render_workspace.path_host, PathHost::Preparing(..)));
+        assert_eq!(req.design.as_ref(), Some(&h.app.session.document_id));
+        assert!(h.app.request_must_hold(&req, false, false));
+        assert!(!waiting_for_control_path(&h.app, &cpu));
+        assert!(!active(&h.app));
+        req.ticket.cancel();
+        h.app.control_held.push_back(req);
+        assert!(crate::control_job::answer_cancelled_fronts(&mut h.app.control_held));
+        assert_eq!(reply.try_recv().unwrap()["ok"], false);
+        finish.send(()).unwrap();
+        finish_setup(&mut h);
+        assert!(matches!(h.app.render_workspace.path_host, PathHost::Ready(_)));
+        assert!(h.app.control_held.is_empty());
+        assert!(h.app.session.render_backend().executors.iter().any(|e| e.id.as_str() == "test-path"));
+        assert_eq!(h.app.session.render_queue_state().running, 0);
+        assert!(!active(&h.app));
+    }
+
     /// Entering Render and moving its view with the Raster (or CPU) image method never compiles
     /// the GPU path tracer: on Vulkan drivers that compile takes gigabytes (#9041). Choosing the
     /// GPU path method starts it, once.

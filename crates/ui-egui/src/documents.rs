@@ -3346,8 +3346,8 @@ pub fn adopt_in_new_tab(app: &mut SolveApp, session: Session) -> bool {
 /// be behind the one shown. Keep the path each caller used for its reply. The disk is given as the
 /// reason only when it is: not for a design that an open asked to be read-only.
 pub(crate) fn reused_open_reply(s: &Session, path: &str) -> Result<Value, String> {
-    use solidcraft_engine::schema::file::ReusedDesign;
-    serde_json::to_value(ReusedDesign {
+    use solidcraft_engine::schema::file::{OpenReply, OpenResult, ReusedDesign};
+    let reused = ReusedDesign {
         path: path.to_owned(),
         features: s.doc.features.len(),
         errors: s.model.results.iter().filter(|r| r.error.is_some()).count(),
@@ -3357,8 +3357,9 @@ pub(crate) fn reused_open_reply(s: &Session, path: &str) -> Result<Value, String
         dirty: s.is_dirty(),
         read_only: s.read_only,
         read_only_on_disk: s.read_only_on_disk && solidcraft_engine::io::safe_write::is_read_only_on_disk(std::path::Path::new(path)),
-    })
-    .map_err(|e| format!("doc.open: {e}"))
+    };
+    serde_json::to_value(OpenReply { document_id: Some(s.document_id.clone()), opened: OpenResult::Reused(reused), background: false, note: None })
+        .map_err(|e| format!("doc.open: {e}"))
 }
 
 /// Run `id` (`file.new` or `doc.open`, given `new_tab`, or one that [`run_beside`] keeps apart) in a tab of its own: a blank tab opens
@@ -9697,6 +9698,8 @@ mod tests {
         a.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
         let first = a.session.document_id.clone();
         let loaded = a.run("doc.open", json!({"path": file, "new_tab": true})).unwrap();
+        assert_eq!(loaded["document_id"], a.session.document_id);
+        assert_ne!(loaded["document_id"], first);
         for key in ["already_open", "reloaded", "dirty"] {
             assert!(loaded.get(key).is_none(), "{loaded}");
         }
@@ -9711,6 +9714,7 @@ mod tests {
         let shown = a.run("doc.open", json!({"path": file, "new_tab": true})).unwrap();
         assert_eq!((a.docs.count(), a.docs.active), (2, 1), "{shown}");
         assert_eq!(shown["path"], json!(file));
+        assert_eq!(shown["document_id"], loaded["document_id"]);
         assert_eq!(shown["already_open"], true, "{shown}");
         assert_eq!(shown["reloaded"], false, "{shown}");
         assert_eq!(shown["dirty"], false, "{shown}");
@@ -9720,6 +9724,7 @@ mod tests {
         let edited = a.session.doc.clone();
         switch(&mut a, 0);
         let reused = a.run("doc.open", json!({"path": file, "new_tab": true})).unwrap();
+        assert_eq!(reused["document_id"], loaded["document_id"]);
         assert_eq!(reused["already_open"], true, "{reused}");
         assert_eq!(reused["reloaded"], false, "{reused}");
         assert_eq!(reused["dirty"], true, "{reused}");

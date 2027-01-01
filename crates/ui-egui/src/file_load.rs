@@ -2562,6 +2562,14 @@ pub fn tick(app: &mut SolveApp, ctx: &egui::Context) {
                 {
                     adopt_linked_design(&mut made.session, name);
                 }
+                // A staged import can bypass the ordinary doc.open handler. Name its
+                // own session before it lands, including when it opens behind another tab.
+                if r.request.kind == Kind::Open
+                    && let Ok(made) = &mut job
+                    && let Some(reply) = made.result.as_object_mut()
+                {
+                    reply.insert("document_id".into(), json!(made.session.document_id));
+                }
                 Some(job)
             }
             Err(TryRecvError::Empty) => None,
@@ -4540,6 +4548,34 @@ M30
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn worker_open_behind_names_the_loaded_design_instead_of_the_shown_one() {
+        let mut h = crate::scenario::Harness::new();
+        let path = h.dir.join("background.sc");
+        let doc = solidcraft_engine::doc::Document::new("Opened behind");
+        std::fs::write(&path, solidcraft_engine::io::write_design(&doc).unwrap()).unwrap();
+        let mut request = Request::new(&path.to_string_lossy(), Kind::Open);
+        let (tx, rx) = std::sync::mpsc::channel();
+        request.reply = Some(tx);
+        let (command, params) = request.command();
+        let scratch = solidcraft_engine_app::session();
+        let made = compute(scratch, command, &params, None, false, false, false, &AtomicU8::new(0), &Arc::new(Progress::default())).unwrap();
+        let shown = h.app.session.document_id.clone();
+        let opened = made.session.document_id.clone();
+        assert_ne!(opened, shown);
+        assert_eq!(made.result["document_id"], opened);
+        completed_open(&mut h.app, request, solidcraft_engine_app::session());
+        let mut running = h.app.file_load.running.take().unwrap();
+        running.ready = Some(Ok(made));
+        behind(&mut h.app, running);
+        let reply = rx.try_recv().unwrap();
+        assert_eq!(reply["result"]["document_id"], opened, "{reply}");
+        assert_eq!(h.app.session.document_id, shown);
+        assert!(h.app.docs.background().any(|s| s.document_id == opened));
+        assert!(rx.try_recv().is_err());
+    }
+
     #[test]
     fn repeated_queued_opens_reply_once_and_keep_one_session() {
         let mut app = SolveApp::new(Session::default(), Default::default());
@@ -4574,6 +4610,7 @@ M30
             let reply = rx.try_recv().unwrap();
             assert_eq!(reply["ok"], true, "{reply}");
             let result = &reply["result"];
+            assert_eq!(result["document_id"], app.session.document_id, "{reply}");
             if i == 0 {
                 assert!(result.get("already_open").is_none(), "{reply}");
             } else {

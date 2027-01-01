@@ -86,7 +86,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&NEW_DESIGN_CONTRACT)
         .output(output_schema_for::<NewDesignResult>)
         .params("name?; new_tab?: bool (true opens the design in a tab of its own after the active one and shows it, so the design that was open stays open and every later command acts on the new one; the desktop window only; default false: the active design is replaced, but in the desktop window one with unsaved changes stays open and the new design gets a tab of its own; the command line and headless servers hold one design, so there unsaved changes are lost, with no Undo) → name, document_id; kept_open {document_id, name} names the design left open"),
-    CommandSpec::new("doc.open", "Open", crate::checked!("doc.open", open)).any_part()
+    CommandSpec::new("doc.open", "Open", crate::checked!("doc.open", open_with_id)).any_part()
         .icon("open")
         .key("Ctrl+O")
         .noundo()
@@ -2794,6 +2794,17 @@ fn take_units(fresh: &mut Session, units: Option<&Value>) -> Result<()> {
     }
     fresh.undo.clear();
     Ok(())
+}
+
+/// Name the design in the reply from this command. Asking the window which tab is in
+/// front afterwards can pick a different client's design. Operations that only use
+/// `open` internally (such as a revert) have their own reply contracts.
+fn open_with_id(s: &mut Session, p: &Value) -> Result<Value> {
+    let mut result = open(s, p)?;
+    if let Some(reply) = result.as_object_mut() {
+        reply.insert("document_id".into(), json!(s.document_id));
+    }
+    Ok(result)
 }
 
 /// `doc.open`. The design in the file is not the one open now: it, its saved model and what was kept

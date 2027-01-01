@@ -670,6 +670,56 @@ impl crate::Session {
         self.render_jobs.selected
     }
 
+    /// Whether an explicit image request needs the application to open its path
+    /// tracer. Only a request to check or run a job can start setup. Describing
+    /// the backends, opening a design and saving settings stay device-free.
+    /// This is a setup hint only. The command still validates the full request.
+    pub fn needs_gpu_path(&self, command: &str, params: &serde_json::Value) -> bool {
+        use solidcraft_doc::render_settings::RenderJob;
+
+        let batch = command == "render.batch";
+        if !batch && !matches!(command, "render.preflight" | "render.start") {
+            return false;
+        }
+        let setups = &self.doc.render.setups;
+        let request = if batch {
+            if setups.is_empty() {
+                return false;
+            }
+            params.get("request").unwrap_or(&serde_json::Value::Null)
+        } else {
+            params
+        };
+        if request.get("experimental_executor").is_some_and(|v| !v.is_null()) {
+            return false;
+        }
+        let progressive = request.get("progressive").and_then(|v| v.as_bool()) == Some(true);
+        let wants = if let Some(settings) = request.get("settings") {
+            if request.get("setup").is_some() {
+                return false;
+            }
+            match settings.get("job").filter(|v| !v.is_null()) {
+                Some(job) => job.get("method").and_then(|v| v.as_str()) == Some("gpu_path"),
+                None => progressive,
+            }
+        } else {
+            let saved = match request.get("setup") {
+                Some(name) => {
+                    let Some(setup) = name.as_str().and_then(|key| setups.get(key)) else { return false };
+                    Some(setup)
+                }
+                None if batch => setups.values().next(),
+                None => None,
+            };
+            match saved.and_then(|setup| setup.job.as_ref()) {
+                Some(RenderJob::GpuPath { .. }) => true,
+                Some(_) => false,
+                None => progressive,
+            }
+        };
+        wants && !self.render_jobs.additional.iter().any(|(_, e)| e.id.as_str() == "gpu-path")
+    }
+
     /// A host is installed by the application, never by document data or a command.
     pub fn set_render_job_host(&mut self, host: Option<CpuHost>) -> crate::Result<()> {
         if self.render_jobs.host.as_ref().zip(host.as_ref()).is_some_and(|(a, b)| a.same_host(b)) {

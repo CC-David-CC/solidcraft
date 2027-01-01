@@ -7847,6 +7847,9 @@ impl SolveApp {
 
     fn request_must_hold_for(&self, req: &ControlRequest, target: control_job::JobTarget, waits: bool, shot_waits: bool) -> bool {
         shot_waits
+            // Wait on the existing cancellable request queue while the GPU worker
+            // initializes. Other tools remain responsive, including control.cancel.
+            || render_workspace::waiting_for_control_path(self, req)
             // Panel entries must snapshot the committed feature, even when its apply result
             // is ready but the dialog has not adopted it yet in this frame.
             || (self.applying.is_some() && plugin_menu::is_panel_run(self, req.serial))
@@ -8113,6 +8116,8 @@ impl SolveApp {
                 continue;
             }
             documents::keep_named_design(&self.session, &mut req);
+            #[cfg(not(target_arch = "wasm32"))]
+            render_workspace::prepare_control_path(self, &mut req);
             // While requests wait held for the checks, a newer one that reads the active design
             // waits behind them; `document.list` reads none and is answered now.
             if self.control_checks_waiting && !control_job::lists_designs(&req) {

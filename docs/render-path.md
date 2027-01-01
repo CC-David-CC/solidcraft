@@ -11,8 +11,12 @@ Device discovery follows `SOLIDCRAFT_GPU` and `WGPU_BACKEND`; a device which can
 create the compute pipeline does not register an available path executor.
 The native UI retains a factory for the viewport's selected adapter at installation,
 without opening another device or compiling path shaders in Design (including safe-mode startup).
-The first entry into Render starts preparation once, asynchronously; if the viewport arrives
-later, that installation starts the already-requested preparation. Document changes retain
+Selecting GPU path tracing in Render starts preparation once, asynchronously.
+A connected client can also start that worker by directly checking or running a
+GPU shot, even while Design is open. The request waits in the control queue
+and can be cancelled during setup. Desktop CPU and raster jobs do not start
+that worker. In headless MCP, the CLI opens the path host on the first explicit
+GPU request or at startup with `--render-gpu`. Document changes retain
 the pending/ready/failed host, and failures are not retried on each viewport installation.
 It opens its independent job device on the viewport's selected adapter,
 so software fallback and safe mode do not rediscover a failing hardware driver.

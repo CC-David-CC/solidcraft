@@ -118,6 +118,38 @@ fn headless_catalogue_atomic_batch_failure_keeps_presets_and_layout_and_session_
     assert!(app_session().run_script(&json!({"commands":[{"command":"layout.get"}]})).is_err());
 }
 
+/// Device setup is a property of an explicit image request. A saved GPU shot
+/// must not prevent ordinary work on a machine without a compatible adapter.
+#[test]
+fn a_headless_path_host_is_only_requested_by_a_gpu_job() {
+    use crate::Backend;
+    let mut h = Headless::new(app_session()).with_path_host(|| Err("test adapter offline".to_owned()));
+    let gpu = json!({"width":8,"height":8,"job":{"method":"gpu_path","options":{"samples":2,"max_depth":2}}});
+    let cpu = json!({"width":8,"height":8,"job":{"method":"raster"}});
+    let mut run = |command: &str, params: Value| h.call("engine.execute", json!({"command":command,"params":params}));
+    run("solid.box", json!({"width":2,"length":4,"height":3})).unwrap();
+    run("render.settings.set", json!({"name":"A","set":gpu})).unwrap();
+    run("render.settings.set", json!({"name":"B","set":cpu})).unwrap();
+    run("render.backends", json!({})).unwrap();
+    run("render.preflight", json!({"setup":"B"})).unwrap();
+    let before = run("document.inspect", json!({})).unwrap();
+    for (command, params) in [
+        ("render.preflight", json!({"setup":"A"})),
+        ("render.start", json!({"settings":gpu})),
+        ("render.start", json!({"progressive":true})),
+        ("render.batch", json!({})),
+        ("render.batch", json!({"request":{"setup":"A"}})),
+    ] {
+        assert!(run(command, params).unwrap_err().contains("test adapter offline"));
+    }
+    for params in [json!({"setup":"unknown"}), json!({"setup":"A","settings":cpu}), json!({"setup":"A","experimental_executor":"wavefront_v2"})] {
+        assert!(!run("render.preflight", params).unwrap_err().contains("test adapter offline"));
+    }
+    assert_eq!(run("document.inspect", json!({})).unwrap(), before);
+    run("render.preflight", json!({"settings":cpu})).unwrap();
+    run("parameters.add", json!({"name":"width","expression":"12 mm"})).unwrap();
+}
+
 /// A headless server holds work while its design has changes not saved, and not before or after:
 /// quitting the app may ask it to stop only when it holds none (solidcraft_io::at_work).
 #[test]
@@ -10980,8 +11012,8 @@ fn bridged_calls_without_document_act_on_the_tab_this_client_turned_to() {
                 let id = format!("made-{made}");
                 open.push(id.clone());
                 *shown = id.clone();
-                // Like the app, `file.new` in a new tab names it and `doc.open` does not.
-                if command == Some("file.new") {
+                // Model both a current window and an older one whose Open reply had no id.
+                if command == Some("file.new") || req["params"]["params"]["path"].as_str().is_some_and(|p| p.ends_with("with-id.sc")) {
                     json!({"ok": true, "result": {"document_id": id}})
                 } else {
                     json!({"ok": true, "result": {"path": "other.sc"}})
@@ -11024,8 +11056,7 @@ fn bridged_calls_without_document_act_on_the_tab_this_client_turned_to() {
     assert_eq!(lost["result"]["isError"], true, "{lost}");
     assert_eq!(tool(&mut s, "save", json!({}))["saved"], "first");
 
-    // An open's reply names no tab, and the file may open behind the tab shown: the client
-    // follows the tab shown again, as before, rather than guess.
+    // An older window's Open reply names no tab. The client keeps the previous fallback.
     tool(&mut s, "open", json!({"path": "other.sc", "new_tab": true}));
     show("first");
     assert_eq!(tool(&mut s, "save", json!({}))["saved"], "first");
@@ -11057,6 +11088,17 @@ fn bridged_calls_without_document_act_on_the_tab_this_client_turned_to() {
     assert!(named.contains(&json!("made-2")) && named.last() == Some(&json!("made-3")), "{named:?}");
     show("first");
     assert_eq!(tool(&mut s, "save", json!({}))["saved"], "made-3");
+    tool(&mut s, "execute", json!({"command": "document.activate", "params": {"document_id": "made-2"}}));
+
+    // Open identified its design before the person switched the window back. Saving still
+    // reaches that file. An explicit target for one call does not transfer ownership.
+    let opened = tool(&mut s, "open", json!({"path": "with-id.sc", "new_tab": true}));
+    assert_eq!(opened["document_id"], "made-4");
+    show("first");
+    assert_eq!(tool(&mut s, "save", json!({"document": "first"}))["saved"], "first");
+    assert_eq!(tool(&mut s, "save", json!({}))["saved"], "made-4");
+    window.lock().unwrap().0.retain(|id| id != "made-4");
+    assert_eq!(raw_tool(&mut s, "save", json!({}))["result"]["isError"], true);
     tool(&mut s, "execute", json!({"command": "document.activate", "params": {"document_id": "made-2"}}));
 
     // Its tab closed: refused, saying why, rather than saving another design.

@@ -2412,6 +2412,9 @@ pub enum OpenResult {
 /// behind the one shown. The engine never adds `background` or `note`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct OpenReply {
+    /// Stable id of the opened design, including a reused or background tab. Older servers can omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<String>,
     #[serde(flatten)]
     pub opened: OpenResult,
     /// True when the window opened the design behind the one shown: the in-app Assistant, with
