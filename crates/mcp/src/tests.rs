@@ -13871,6 +13871,11 @@ enum Edits {
 /// does for some of them. A person at its window makes a box around the first cylinder or the
 /// first change of parameters. An `old` app does not say the revisions around a command.
 fn app_with_a_person(edits: Edits, old: bool) -> (Server, std::sync::Arc<std::sync::Mutex<(usize, Vec<String>)>>) {
+    app_with_a_person_and_batch(edits, old, false)
+}
+
+/// Also model a window that would accept the whole cylinder batch in one request.
+fn app_with_a_person_and_batch(edits: Edits, old: bool, accepts_batch: bool) -> (Server, std::sync::Arc<std::sync::Mutex<(usize, Vec<String>)>>) {
     use crate::Backend;
     use std::sync::Mutex;
     solidcraft_engine_app::install();
@@ -13880,7 +13885,8 @@ fn app_with_a_person(edits: Edits, old: bool) -> (Server, std::sync::Arc<std::sy
         let params = request["params"].clone();
         let mut guard = app.lock().unwrap();
         let (h, edits) = &mut *guard;
-        let watched = method == "engine.execute" && matches!(params["command"].as_str(), Some("solid.cylinder" | "parameters.change"));
+        let full = accepts_batch && method == "engine.batch" && params["commands"][0]["command"] == "solid.cylinder";
+        let watched = full || method == "engine.execute" && matches!(params["command"].as_str(), Some("solid.cylinder" | "parameters.change"));
         let now = if watched { std::mem::replace(edits, Edits::Never) } else { Edits::Never };
         let their_box = json!({"length": 5, "width": 5, "height": 5, "corner": [100, 0, 0], "operation": "new", "body_name": "Theirs"});
         if now == Edits::During {
@@ -13888,6 +13894,9 @@ fn app_with_a_person(edits: Edits, old: bool) -> (Server, std::sync::Arc<std::sy
         }
         let before = h.session.design_revision();
         let res = match method {
+            "engine.batch" if full => {
+                h.call("engine.execute", params["commands"][0].clone()).map(|step| json!({"completed":1,"results":[step],"undone":0}))
+            }
             "engine.batch" => Err("engine.batch unavailable: the steps go one by one".to_string()),
             _ => h.call(method, params),
         };
@@ -13921,6 +13930,34 @@ fn body_names(s: &mut Server) -> Vec<String> {
     let mut names: Vec<String> = measured["bodies"].as_array().into_iter().flatten().filter_map(|b| b["name"].as_str().map(str::to_owned)).collect();
     names.sort();
     names
+}
+
+/// A window would accept this batch in one request. With a report or an expectation
+/// the simulated design must be read before the restore, leaving time for another edit.
+#[test]
+fn a_dry_batch_with_a_report_or_expectation_keeps_a_concurrent_edit() {
+    let step = json!({"command":"solid.cylinder","params":{"diameter":4,"height":9,"operation":"new","body_name":"Ours"}});
+    for mut args in [json!({"report":true}), json!({"expect":{"bodies":1}}), json!({"report":true,"expect":{"bodies":1}})] {
+        args["commands"] = json!([step]);
+        args["dry_run"] = json!(true);
+        for edits in [Edits::During, Edits::After, Edits::Never] {
+            let (mut s, _) = app_with_a_person_and_batch(edits, false, true);
+            let reply = raw_tool(&mut s, "batch", args.clone());
+            let body = tool_body(&reply);
+            let busy = edits != Edits::Never;
+            assert_eq!(reply["result"]["isError"], busy, "{edits:?} {args}: {reply}");
+            assert_eq!(body["rolled_back"], !busy, "{edits:?} {args}: {body}");
+            if busy {
+                assert!(body["restore_error"].as_str().is_some_and(|s| s.contains("someone else")), "{body}");
+                assert_eq!(body_names(&mut s), ["Ours", "Theirs"]);
+            } else {
+                assert!(body_names(&mut s).is_empty());
+                if args["report"] == true {
+                    assert_eq!(body["report"]["changed"], true, "{body}");
+                }
+            }
+        }
+    }
 }
 
 /// #41617: a rollback restores the whole design with its undo history. What a person made in the

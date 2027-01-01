@@ -4368,10 +4368,17 @@ fn batch_run(
     } else {
         None
     };
+    // A report or expectation must read the simulated design in the window. The window
+    // says which revisions surround a command, but not a whole batch. When the checkpoint
+    // carries revisions, keep them through each command and the final, conditional restore.
+    // Check before the report's reads replace the checkpoint's reply. A dry run on a
+    // discarded copy, an ordinary batch and an in-process session keep their fast path.
+    let track_steps =
+        dry_checkpoint.is_some() && (report || expect.is_some()) && matches!(b.last_revisions(), crate::backend::Revisions::Said { .. });
     // `report: true`: the design as it is before the first step, to set against what the batch
     // leaves (taken after the checkpoint, so a dry run's rollback covers nothing it changed).
     let before = report.then(|| crate::batch_report::Snapshot::take(b));
-    if one_request {
+    if one_request && !track_steps {
         match b.call_batch(params) {
             Ok(mut r) => {
                 if let Some(failed) = r.get_mut("failed")
