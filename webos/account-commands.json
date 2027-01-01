@@ -1,0 +1,203 @@
+{
+  "good": {
+    "parameters.list": {},
+    "measurement.list": {},
+    "annotation.datum_system.list": {},
+    "parameters.change": {
+      "name": "dial",
+      "expression": "93.5 mm"
+    },
+    "joint.list": {
+      "summary": true
+    },
+    "joint.edit": {
+      "joint": "Select",
+      "reverse": true,
+      "quiet": true
+    },
+    "joint.drive": {
+      "joint": "Select",
+      "value": 45,
+      "quiet": true
+    },
+    "inspect.section.curves": {
+      "bodies": [
+        "Case",
+        "Dial"
+      ],
+      "planes": [
+        {
+          "plane": "XY",
+          "at": 10
+        }
+      ],
+      "sample_tolerance": 1
+    },
+    "inspect.value_at": {
+      "body": "Case",
+      "at": [
+        0,
+        50,
+        7
+      ],
+      "values": [
+        "thickness"
+      ],
+      "method": "ray"
+    },
+    "tolerance.study.evaluate": {
+      "definition": {
+        "name": "Free rotation",
+        "variables": [
+          {
+            "id": "well",
+            "nominal": {
+              "expression": "well"
+            },
+            "limits": {
+              "deviations": {
+                "lower": "-0.08 mm",
+                "upper": "0.08 mm"
+              }
+            }
+          },
+          {
+            "id": "dial",
+            "nominal": {
+              "expression": "dial"
+            },
+            "limits": {
+              "deviations": {
+                "lower": "-0.12 mm",
+                "upper": "0.12 mm"
+              }
+            }
+          }
+        ],
+        "measures": [
+          {
+            "id": "clearance",
+            "equation": {
+              "linear": [
+                {
+                  "variable": "well",
+                  "factor": 1
+                },
+                {
+                  "variable": "dial",
+                  "factor": -1
+                }
+              ]
+            },
+            "requirement": {
+              "lower": "0.25 mm",
+              "upper": "0.75 mm",
+              "target": "0.5 mm"
+            },
+            "reading": "diametral"
+          }
+        ]
+      }
+    },
+    "motion.motor_check": {
+      "simulation": {
+        "duration": 0.5,
+        "step": 0.01,
+        "output_interval": 0.05,
+        "gravity": [
+          0,
+          0,
+          0
+        ],
+        "drives": [
+          {
+            "joint": "Select",
+            "profile": {
+              "type": "ramp",
+              "duration": 0.5,
+              "from": 0,
+              "to": 45
+            }
+          }
+        ]
+      },
+      "axes": [
+        {
+          "joint": "Select",
+          "source": "drive",
+          "load_includes_rotor_inertia": false,
+          "motor": {
+            "name": "Colour dial",
+            "torque_constant": 0.03,
+            "back_emf_constant": 0.03,
+            "resistance": 3,
+            "continuous_current": 0.2,
+            "peak_current": 0.5,
+            "rotor_inertia": 0.000002
+          }
+        }
+      ],
+      "supply": {
+        "accepts_regeneration": false,
+        "voltage": 5,
+        "continuous_current": 0.3,
+        "peak_current": 0.6
+      }
+    }
+  },
+  "bad": [
+    ["parameters.list", "command", "file.open"],
+    ["measurement.list", "name", "other"],
+    ["annotation.datum_system.list", "file", "a.sc"],
+    ["parameters.change", "name", "dial / 2"],
+    ["parameters.change", "expression", "well-0.5 mm"],
+    ["parameters.change", "expression", "-9 mm"],
+    ["parameters.change", "expression", "NaN mm"],
+    ["parameters.change", "expression", "1e3 mm"],
+    ["joint.list", "summary", false],
+    ["joint.edit", "quiet", false],
+    ["joint.edit", "reverse", 1],
+    ["joint.edit", "joint", ""],
+    ["joint.drive", "value", 3601],
+    ["joint.drive", "quiet", null],
+    ["joint.drive", "joint", "../hidden"],
+    ["inspect.section.curves", "bodies", []],
+    ["inspect.section.curves", "planes.0.at", "10mm"],
+    ["inspect.section.curves", "planes.0.plane", "ZX"],
+    ["inspect.section.curves", "sample_tolerance", 1e-7],
+    ["inspect.value_at", "values.0", "name"],
+    ["inspect.value_at", "at.0", "0"],
+    ["inspect.value_at", "body", "  Case"],
+    ["tolerance.study.evaluate", "definition.variables.0.nominal.expression", "well / 2"],
+    ["tolerance.study.evaluate", "definition.variables.0.limits.deviations.lower", "1 in"],
+    ["tolerance.study.evaluate", "definition.measures.0.equation.linear.0.factor", "-1"],
+    ["tolerance.study.evaluate", "definition.measures.0.requirement.target", "0.01 cm"],
+    ["tolerance.study.evaluate", "definition.measures.0.equation.other", {}],
+    ["motion.motor_check", "axes.0.joint", "Different"],
+    ["motion.motor_check", "axes.0.source", "load"],
+    ["motion.motor_check", "axes.0.motor.peak_current", 0],
+    ["motion.motor_check", "axes.0.motor.name", "A\nB"],
+    ["motion.motor_check", "axes.0.motor.resistance", "2"],
+    ["motion.motor_check", "supply.accepts_regeneration", "yes"],
+    ["motion.motor_check", "supply.voltage", -5],
+    ["motion.motor_check", "simulation.step", 1e-10],
+    ["motion.motor_check", "simulation.output_interval", 0],
+    ["motion.motor_check", "simulation.duration", 60],
+    ["motion.motor_check", "simulation.drives.0.profile.duration", 0.9],
+    ["motion.motor_check", "simulation.drives.0.profile.type", "script"],
+    ["motion.motor_check", "simulation.drives.0.profile.from", 1000000],
+    ["motion.motor_check", "simulation.drives", []],
+    [
+      "motion.motor_check",
+      "simulation.gravity",
+      [
+        0,
+        "0",
+        0
+      ]
+    ],
+    ["motion.motor_check", "simulation.forces", []],
+    ["motion.motor_check", "axes", []],
+    ["motion.motor_check", "include_samples", true]
+  ]
+}

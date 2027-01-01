@@ -8350,6 +8350,51 @@ fn webos_native_plate_round_trip() {
 }
 
 #[test]
+fn webos_account_inspections_and_joint_actions_are_bounded() {
+    let cases: Value = serde_json::from_str(include_str!("../../../webos/account-commands.json")).unwrap();
+    let send = |command: &str, params: &Value, allowed: bool| {
+        let input = json!({"name":"execute","arguments":{"command":command,"params":params}});
+        let mut called = false;
+        let result = crate::webos::dispatch(&input, |id, p| {
+            assert!(allowed, "unexpected {id} {p}");
+            assert_eq!(id, command);
+            assert_eq!(p, *params);
+            called = true;
+            Ok(json!({}))
+        });
+        assert_eq!(called, allowed, "{command} {params}: {result:?}");
+        assert_eq!(result.is_ok(), allowed, "{command} {params}: {result:?}");
+    };
+    for (command, params) in cases["good"].as_object().unwrap() {
+        send(command, params, true);
+        let mut extra = params.clone();
+        extra["path"] = json!("other.sc");
+        send(command, &extra, false);
+        for key in params.as_object().unwrap().keys() {
+            let mut short = params.clone();
+            short.as_object_mut().unwrap().remove(key);
+            send(command, &short, command == "inspect.section.curves" && key == "sample_tolerance");
+        }
+    }
+    let mut recovering = cases["good"]["motion.motor_check"].clone();
+    recovering["supply"]["accepts_regeneration"] = json!(true);
+    send("motion.motor_check", &recovering, true);
+    for row in cases["bad"].as_array().unwrap() {
+        let command = row[0].as_str().unwrap();
+        let mut params = cases["good"][command].clone();
+        let mut part = &mut params;
+        for key in row[1].as_str().unwrap().split('.') {
+            part = match key.parse::<usize>() {
+                Ok(index) => &mut part[index],
+                Err(_) => &mut part[key],
+            };
+        }
+        *part = row[2].clone();
+        send(command, &params, false);
+    }
+}
+
+#[test]
 fn webos_account_history_is_shared_with_human() {
     use solidcraft_engine::Session;
     fn scoped(s: &mut Session, name: &str, args: Value) -> Value {
