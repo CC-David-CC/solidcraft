@@ -5,8 +5,8 @@ use solidcraft_derive::json;
 
 use super::{
     Export3mfParams, ExportMeshParams, ExportMjcfParams, ExportParams, ExportResult, ExportSdfParams, ExportStepParams, ExportStlParams,
-    ExportUrdfParams, FileExportResult, NewerFileReport, OpenElsewhere, OpenParams, OpenResult, OpenedDesign, RecoverParams, RecoverResult,
-    RecoveryDiscardParams, RecoveryDiscardResult, RecoveryListParams, RecoveryListResult, UsdPurpose,
+    ExportUrdfParams, FileExportResult, NewerFileReport, OpenElsewhere, OpenParams, OpenReply, OpenResult, OpenedDesign, RecoverParams,
+    RecoverResult, RecoveryDiscardParams, RecoveryDiscardResult, RecoveryListParams, RecoveryListResult, UsdPurpose,
 };
 use crate::Session;
 use crate::recovery::Autosaver;
@@ -228,14 +228,22 @@ fn dir(tag: &str) -> std::path::PathBuf {
 fn replies_match_the_output_schema() {
     let d = dir("replies");
     let mut s = crate::schema::tests::session_at(ParamCheck::Warn);
-    let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
+    let run = |s: &mut Session, id: &str, p: Value| {
+        let reply = s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
+        if id == "doc.open" {
+            // Each importer must return the tab it opened, including when parameters produced a warning.
+            assert_eq!(reply["document_id"], s.document_id, "{reply}");
+            assert!(reply["document_id"].as_str().is_some_and(|id| !id.is_empty()), "{reply}");
+        }
+        reply
+    };
     let matches = |schema: schemars::Schema, id: &str, reply: &Value| {
         let schema = schema.as_value();
         assert!(conforms(schema, schema, reply), "{id}: {reply} doesn't match {schema}");
     };
     let opened = |reply: &Value| {
         assert!(reply.get("param_warnings").is_none(), "{reply}");
-        matches(output_schema_for::<OpenResult>(), "doc.open", reply);
+        matches(output_schema_for::<OpenReply>(), "doc.open", reply);
     };
     let at = |name: &str| d.join(name).to_string_lossy().to_string();
 
@@ -265,6 +273,7 @@ fn replies_match_the_output_schema() {
     }
     let turned = run(&mut s, "doc.open", json!({"path": at("part.step"), "up": "y"}));
     assert!(turned["stand_up"].is_u64(), "{turned}");
+    opened(&turned);
     run(&mut s, "file.export_stl", json!({"path": at("part.stl")}));
     run(&mut s, "file.export_3mf", json!({"path": at("part.3mf")}));
     run(&mut s, "file.export_obj", json!({"path": at("part.obj")}));
@@ -276,6 +285,7 @@ fn replies_match_the_output_schema() {
     // An STL file in another unit.
     let scaled = run(&mut s, "doc.open", json!({"path": at("part.stl"), "units": "cm"}));
     assert!(scaled["component"].is_u64(), "{scaled}");
+    opened(&scaled);
     opened(&scaled);
     // A drawing, as DXF and as SVG.
     run(&mut s, "sketch.create", json!({"plane": "XY"}));
@@ -292,7 +302,7 @@ fn replies_match_the_output_schema() {
         assert!(drawing["sketch"].is_u64() && drawing.get("created_sketch").is_some(), "{name}: {drawing}");
         let mut keys: Vec<&str> = drawing.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
         keys.sort();
-        assert_eq!(keys, ["created_sketch", "curves", "errors", "features", "info", "name", "path", "sketch", "texts"], "{drawing}");
+        assert_eq!(keys, ["created_sketch", "curves", "document_id", "errors", "features", "info", "name", "path", "sketch", "texts"], "{drawing}");
         opened(&drawing);
     }
     // A point cloud.
@@ -301,7 +311,7 @@ fn replies_match_the_output_schema() {
     assert_eq!(cloud["points"], 4, "{cloud}");
     let mut keys: Vec<&str> = cloud.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
     keys.sort();
-    assert_eq!(keys, ["bounds", "cloud", "errors", "features", "path", "points", "source_points", "warnings"], "{cloud}");
+    assert_eq!(keys, ["bounds", "cloud", "document_id", "errors", "features", "path", "points", "source_points", "warnings"], "{cloud}");
     opened(&cloud);
     // Another app's lock, and a misspelt key.
     let busy = OpenedDesign {
@@ -347,7 +357,7 @@ fn replies_match_the_output_schema() {
     matches(output_schema_for::<OpenResult>(), "doc.open", &serde_json::to_value(OpenResult::Design(newer)).unwrap_or_default());
     let warned = run(&mut s, "doc.open", json!({"path": at("part.sc"), "pathh": 1}));
     assert!(warned["param_warnings"].as_array().is_some_and(|w| !w.is_empty()), "{warned}");
-    matches(output_schema_for::<OpenResult>(), "doc.open", &warned);
+    matches(output_schema_for::<OpenReply>(), "doc.open", &warned);
 
     // The recovery commands, on a folder with two entries.
     let rec = at("recovery");
@@ -834,6 +844,9 @@ fn doc_open_describes_the_opened_behind_keys_the_engine_leaves_out() {
     assert!(output["properties"]["document_id"].is_object(), "{output}");
     assert_eq!(output["properties"]["background"]["type"], "boolean", "{output}");
     assert!(output["properties"]["note"].is_object(), "{output}");
+    let mut malformed = design.clone();
+    malformed["document_id"] = json!(123);
+    assert!(!conforms(output, output, &malformed), "{malformed}");
     let mut behind = design.clone();
     behind["background"] = json!(true);
     behind["note"] = json!("Opened behind the shown design.");
