@@ -503,6 +503,19 @@ impl Backend for Remote {
     fn set_cancel_flag(&mut self, cancel: Option<Arc<AtomicBool>>) {
         self.conn.set_cancel_flag(cancel);
     }
+    fn document_for_steps(&mut self) -> Result<Option<String>, String> {
+        // Read the id and its uniqueness in one frame. An id shared by two tabs cannot say
+        // which of them the app would run the steps in.
+        let list = crate::tools::exec(self, "document.list", json!({}))?;
+        let id = list["active_document_id"].as_str().filter(|id| !id.trim().is_empty());
+        let Some(id) = id else {
+            return Err("the app did not name the design in front; pass its id in `document`".into());
+        };
+        if list["documents"].as_array().into_iter().flatten().filter(|tab| tab["document_id"] == id).count() != 1 {
+            return Err("the design in front has no unique id; name a single tab by path in `document`".into());
+        }
+        Ok(Some(id.to_owned()))
+    }
     fn design_state(&mut self) -> Option<DesignState> {
         let reply = self.conn.quick("document.revision", Self::scoped(json!({})), REVISION_TIMEOUT).ok()?;
         DesignState::from_revision_reply(&reply)

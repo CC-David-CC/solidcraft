@@ -1047,6 +1047,7 @@ pub fn tool_definitions_with(opts: Options) -> Vec<Value> {
              so it is turned by default (`up: \"z\"` keeps its axes). `names` picks what the bodies are named after when the solids' own names say nothing useful. \
              An OpenUSD file (.usd/.usda/.usdc/.usdz) opens as meshes, turned to Z up when the stage says Y is up; `geometry: \"exact\"` brings its exact B-rep \
              where it has one (as SolidCraft's own OpenUSD exports carry) as B-rep bodies of an Import feature instead. \
+             The desktop app returns the opened tab's `document_id`. Subsequent calls in this client follow that tab even if the person selects another. \
              When the desktop app reuses an open tab, the reply includes `already_open: true`, `reloaded: false` and `dirty` (unsaved changes). \
              The counts describe the tab, which can differ from the file on disk even when clean. \
              A file of another kind opens with an installed importer plugin that claims its extension (the `<plugin>.<entry>` tools \
@@ -1434,6 +1435,28 @@ fn opens_beside(b: &mut dyn Backend, step: &Value, document: &Value) -> Option<S
 }
 
 impl DocumentScopedBackend<'_> {
+    /// The server gave these steps a tab, but the client did not choose it. Preserve the
+    /// window's protection against an unnamed revert dropping unsaved edits in another tab.
+    fn check_revert(&mut self, steps: &[Value]) -> Result<(), String> {
+        if self.named.is_null()
+            && !self.document.is_null()
+            && !self.moved
+            && steps.iter().any(|step| {
+                step.get("command")
+                    .or_else(|| step.get("id"))
+                    .and_then(Value::as_str)
+                    .and_then(solidcraft_engine::find_command)
+                    .is_some_and(|spec| spec.id == "file.revert_saved")
+            })
+        {
+            let list = exec(self.inner, "document.list", json!({}))?;
+            if list["documents"].as_array().is_none_or(|tabs| tabs.len() != 1 || tabs[0]["document_id"] != self.document) {
+                return Err("not run: name the design to revert in `document` when several tabs are open".into());
+            }
+        }
+        Ok(())
+    }
+
     /// When `reply` says that the app started a design beside one with unsaved changes: what
     /// follows names the new design, which the person may turn away from.
     fn follow_beside(&mut self, reply: &Value) {
@@ -1496,6 +1519,9 @@ impl DocumentScopedBackend<'_> {
 
 impl Backend for DocumentScopedBackend<'_> {
     fn call(&mut self, method: &str, mut params: Value) -> Result<Value, String> {
+        if method == "engine.execute" {
+            self.check_revert(std::slice::from_ref(&params))?;
+        }
         if self.takes_back
             && method == "engine.execute"
             && let Some(why) = opens_beside(self.inner, &params, &self.document)
@@ -1539,6 +1565,7 @@ impl Backend for DocumentScopedBackend<'_> {
             o.entry("document").or_insert_with(|| self.document.clone());
         }
         let steps = params["commands"].as_array().cloned().unwrap_or_default();
+        self.check_revert(&steps).map_err(crate::backend::BatchCallError::AppRefused)?;
         let reply = self.inner.call_batch(params)?;
         // Taken back, or run on a copy: the design is the one it was.
         if reply["rolled_back"] != true && reply["discarded"] != true {
@@ -1667,6 +1694,9 @@ pub fn call_tool_with_context(b: &mut dyn Backend, name: &str, args: &Value, opt
     crate::let_go_if_named(args);
     let empty = Map::new();
     let a = args.as_object().unwrap_or(&empty);
+    // Each of these tools can inspect, temporarily change and restore a design over several
+    // requests. Keep one backend and one tab for the whole call, including the way back.
+    let several = matches!(name, "run_script" | "batch" | "check_parameters" | "cross_section" | "finalize_part");
     // A script's steps come one by one, and what they did is taken back from here.
     let takes_back = name == "run_script" && (a.get("rollback") != Some(&json!(false)) || a.get("dry_run") == Some(&json!(true)));
     if let Some(doc) = a.get("document").filter(|v| !v.is_null())
@@ -1687,16 +1717,27 @@ pub fn call_tool_with_context(b: &mut dyn Backend, name: &str, args: &Value, opt
                 opts,
             );
         }
-        let target = if matches!(name, "batch" | "run_script") { if let Some(active) = b.batch_backend() { active } else { b } } else { b };
+        let target = if several { if let Some(active) = b.batch_backend() { active } else { b } } else { b };
         let mut scoped = DocumentScopedBackend { inner: target, document: doc.clone(), named: doc.clone(), moved: false, beside: None, takes_back };
         let mut result = call_tool_inner(&mut scoped, name, args, a, opts, ctx);
         scoped.say_design(&mut result, opts);
         return with_lost_projection_hint(result);
     }
     // Steps after a new design are for that one, also where the call names none.
-    if matches!(name, "batch" | "run_script") {
+    if several {
         let target = if let Some(active) = b.batch_backend() { active } else { b };
-        let mut scoped = DocumentScopedBackend { inner: target, document: Value::Null, named: Value::Null, moved: false, beside: None, takes_back };
+        // A person may change tabs between any two requests, including the one that takes
+        // the edits back. Keep a single-design call on its starting tab for this call only.
+        // A batch that changes designs itself still follows those changes.
+        let document = if !target.in_process() && target.has_ui() && (name != "batch" || batch_steps_safe_for_outer_checkpoint(a)) {
+            match target.document_for_steps() {
+                Ok(id) => json!(id),
+                Err(why) => return text_result(&Value::String(why), true, opts),
+            }
+        } else {
+            Value::Null
+        };
+        let mut scoped = DocumentScopedBackend { inner: target, document, named: Value::Null, moved: false, beside: None, takes_back };
         let mut result = call_tool_inner(&mut scoped, name, args, a, opts, ctx);
         scoped.say_design(&mut result, opts);
         return with_lost_projection_hint(result);
