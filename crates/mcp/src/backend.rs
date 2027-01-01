@@ -165,6 +165,11 @@ pub trait Backend {
     /// Attach or clear an out-of-band cancellation flag for the active tool call
     /// (`notifications/cancelled`). Default does nothing.
     fn set_cancel_flag(&mut self, _cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) {}
+    /// Keep subsequent requests on one design. A scoped backend binds its selector here
+    /// when a batch has to be split after its initial preflight.
+    fn pin_for_steps(&mut self) -> Result<(), String> {
+        Ok(())
+    }
     /// The tab a call of several requests starts in. A backend with only one design needs no selector.
     fn document_for_steps(&mut self) -> Result<Option<String>, String> {
         Ok(None)

@@ -11293,6 +11293,10 @@ fn a_call_keeps_its_starting_tab_only_until_the_last_step() {
     let add = "solid.box({length: 4, width: 4, height: 4, operation: 'new', body_name: 'Script'});";
     let step = json!({"command": "solid.box", "params": {"length": 4, "width": 4, "height": 4, "operation": "new", "body_name": "Script"}});
     for (name, args, kept) in [
+        ("batch", json!({"commands": [step]}), true),
+        ("batch", json!({"commands": [step], "report": true}), true),
+        ("batch", json!({"commands": [step], "dry_run": true}), false),
+        ("batch", json!({"commands": [step], "dry_run": true, "expect": {"bodies": 3}}), false),
         ("batch", json!({"commands": [step], "delta": true}), true),
         ("batch", json!({"commands": [step], "dry_run": true, "delta": true}), false),
         ("run_script", json!({"source": add}), true),
@@ -11341,7 +11345,7 @@ fn temporary_changes_during_a_check_stay_in_the_design_being_checked() {
             (state(&guard.0[0]), state(&guard.0[1]), guard.0[1].session.design_revision())
         };
         let result = raw_tool(&mut s, name, args);
-        let guard = app.lock().unwrap();
+        let mut guard = app.lock().unwrap();
         assert_eq!(guard.1, 1, "the person turned to B during {name}: {result}");
         assert_eq!(state(&guard.0[0]), a, "{name}: {result}");
         assert_eq!(state(&guard.0[1]), b, "{name}: {result}");
@@ -11355,6 +11359,56 @@ fn temporary_changes_during_a_check_stay_in_the_design_being_checked() {
         } else if name == "finalize_part" {
             assert!(file.is_file(), "{result}");
         }
+    }
+}
+
+/// The normal batch owns its connection and its progress token from the first request.
+/// Only if the app declines it unrun do we need to choose a tab for a fallback.
+#[test]
+fn a_batch_queries_the_starting_tab_only_when_it_needs_more_requests() {
+    solidcraft_engine_app::install();
+    for fallback in [false, true] {
+        let (addr, seen) = scripted_app(move |req| {
+            if req["method"] == "engine.batch" {
+                if fallback {
+                    return json!({"ok": false, "error": "unknown method `engine.batch`"});
+                }
+                return json!({"ok": true, "result": {"completed": 1, "results": [{}], "undone": 0}});
+            }
+            // An ambiguous reply cannot authorize any step, including a checkpoint.
+            json!({"ok": true, "result": {"active_document_id": "gone", "documents": [{"document_id": "other"}]}})
+        });
+        let mut remote = crate::Remote::new(&addr, None);
+        let step = json!({"command": "solid.box", "params": {"length": 3, "width": 2, "height": 1}});
+        let result = crate::call_tool(&mut remote, "batch", &json!({"commands": [step]}));
+        let calls = &seen.lock().unwrap().1;
+        if fallback {
+            assert_eq!(result["isError"], true, "{result}");
+            assert!(result.to_string().contains("design in front"), "{result}");
+            assert_eq!(calls, &["engine.batch", "engine.execute document.list"]);
+        } else {
+            assert_ne!(result["isError"], true, "{result}");
+            assert_eq!(calls, &["engine.batch"]);
+        }
+    }
+}
+
+/// A checkpoint, per-step delta or before/after report can span several frames even
+/// where the app runs the edits themselves in a single frame.
+#[test]
+fn a_batch_that_checks_the_design_rejects_an_ambiguous_tab_before_it_runs() {
+    solidcraft_engine_app::install();
+    let step = json!({"command": "solid.box", "params": {"length": 3, "width": 2, "height": 1}});
+    for mut args in [json!({"dry_run": true}), json!({"report": true}), json!({"delta": true}), json!({"expect": {"bodies": 1}})] {
+        let (addr, seen) = scripted_app(
+            |_| json!({"ok": true, "result": {"active_document_id": "same", "documents": [{"document_id": "same"}, {"document_id": "same"}]}}),
+        );
+        let mut remote = crate::Remote::new(&addr, None);
+        args["commands"] = json!([step]);
+        let result = crate::call_tool(&mut remote, "batch", &args);
+        assert_eq!(result["isError"], true, "{args}: {result}");
+        assert!(result.to_string().contains("design in front"), "{args}: {result}");
+        assert_eq!(&seen.lock().unwrap().1, &["engine.execute document.list"], "{args}");
     }
 }
 
