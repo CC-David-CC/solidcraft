@@ -1434,21 +1434,19 @@ fn opens_beside(b: &mut dyn Backend, step: &Value, document: &Value) -> Option<S
     })
 }
 
+fn reverts_saved(step: &Value) -> bool {
+    step.get("command")
+        .or_else(|| step.get("id"))
+        .and_then(Value::as_str)
+        .and_then(solidcraft_engine::find_command)
+        .is_some_and(|spec| spec.id == "file.revert_saved")
+}
+
 impl DocumentScopedBackend<'_> {
     /// The server gave these steps a tab, but the client did not choose it. Preserve the
     /// window's protection against an unnamed revert dropping unsaved edits in another tab.
     fn check_revert(&mut self, steps: &[Value]) -> Result<(), String> {
-        if self.named.is_null()
-            && !self.document.is_null()
-            && !self.moved
-            && steps.iter().any(|step| {
-                step.get("command")
-                    .or_else(|| step.get("id"))
-                    .and_then(Value::as_str)
-                    .and_then(solidcraft_engine::find_command)
-                    .is_some_and(|spec| spec.id == "file.revert_saved")
-            })
-        {
+        if self.named.is_null() && !self.document.is_null() && !self.moved && steps.iter().any(reverts_saved) {
             let list = exec(self.inner, "document.list", json!({}))?;
             if list["documents"].as_array().is_none_or(|tabs| tabs.len() != 1 || tabs[0]["document_id"] != self.document) {
                 return Err("not run: name the design to revert in `document` when several tabs are open".into());
@@ -1480,6 +1478,7 @@ impl DocumentScopedBackend<'_> {
             self.moved |= !restores || self.document != *design;
             self.document = json!(design);
         } else if restores
+            && self.moved
             && self.document != self.named
             // An app that doesn't name the design it went back to.
             && self.inner.call("document.revision", json!({"document": self.document})).is_err()
@@ -1518,6 +1517,17 @@ impl DocumentScopedBackend<'_> {
 }
 
 impl Backend for DocumentScopedBackend<'_> {
+    fn pin_for_steps(&mut self) -> Result<(), String> {
+        if self.document.is_null()
+            && !self.inner.in_process()
+            && self.inner.has_ui()
+            && let Some(id) = self.inner.document_for_steps()?
+        {
+            self.document = json!(id);
+        }
+        Ok(())
+    }
+
     fn call(&mut self, method: &str, mut params: Value) -> Result<Value, String> {
         if method == "engine.execute" {
             self.check_revert(std::slice::from_ref(&params))?;
@@ -1726,18 +1736,14 @@ pub fn call_tool_with_context(b: &mut dyn Backend, name: &str, args: &Value, opt
     // Steps after a new design are for that one, also where the call names none.
     if several {
         let target = if let Some(active) = b.batch_backend() { active } else { b };
-        // A person may change tabs between any two requests, including the one that takes
-        // the edits back. Keep a single-design call on its starting tab for this call only.
-        // A batch that changes designs itself still follows those changes.
-        let document = if !target.in_process() && target.has_ui() && (name != "batch" || batch_steps_safe_for_outer_checkpoint(a)) {
-            match target.document_for_steps() {
-                Ok(id) => json!(id),
-                Err(why) => return text_result(&Value::String(why), true, opts),
-            }
-        } else {
-            Value::Null
-        };
-        let mut scoped = DocumentScopedBackend { inner: target, document, named: Value::Null, moved: false, beside: None, takes_back };
+        // A person may change tabs between requests, including the one that takes edits
+        // back. A batch knows after preflight whether it will need more than one request.
+        let mut scoped = DocumentScopedBackend { inner: target, document: Value::Null, named: Value::Null, moved: false, beside: None, takes_back };
+        if name != "batch"
+            && let Err(why) = scoped.pin_for_steps()
+        {
+            return text_result(&Value::String(why), true, opts);
+        }
         let mut result = call_tool_inner(&mut scoped, name, args, a, opts, ctx);
         scoped.say_design(&mut result, opts);
         return with_lost_projection_hint(result);
@@ -3976,8 +3982,12 @@ fn batch(b: &mut dyn Backend, a: &Map<String, Value>, opts: Options, ctx: &CallC
     // session for preflight, every step, and the final expectation or checkpoint restore.
     let b = if let Some(active) = b.batch_backend() { active } else { b };
     let need_batch_rollback = opts.conjure && !dry_run && want_rollback;
+    let needs_outer_context = opts.conjure && !dry_run && (want_rollback || want_shot) && batch_steps_safe_for_outer_checkpoint(a);
+    if needs_outer_context && let Err(why) = b.pin_for_steps() {
+        return text_result(&Value::String(why), true, opts);
+    }
     let batch_before = need_batch_rollback.then(|| crate::step_delta::Snapshot::take(b));
-    let safe_for_outer_cp = need_batch_rollback && batch_steps_safe_for_outer_checkpoint(a);
+    let safe_for_outer_cp = need_batch_rollback && needs_outer_context;
     let mut outer_cp = safe_for_outer_cp.then(|| crate::conjure::take_rollback_point(b)).flatten();
     let outcome = batch_run(b, a, dry_run, report, delta, expect.as_ref(), opts, ctx);
     if outcome.is_error {
@@ -4313,6 +4323,17 @@ fn batch_run(
         }
         return preflight_refusal(refusal, steps, rollback, dry_run);
     }
+    // A regular engine.batch runs in a single frame. It must remain one request:
+    // connections, cancellation and progress belong to that batch. Only a checkpoint,
+    // follow-up read or step-by-step execution needs the tab across requests.
+    let single_design = !steps.iter().any(changes_design);
+    let pin_before = !one_request || dry_run || report || expect.is_some() || steps.iter().any(reverts_saved);
+    if single_design
+        && pin_before
+        && let Err(why) = b.pin_for_steps()
+    {
+        return BatchOutcome::err(Value::String(why));
+    }
     // Taken back from here, not by the app.
     if (dry_run && (expect.is_some() || report) || (dry_run || rollback) && !one_request)
         && let Some(why) = steps.first().and_then(|step| opens_beside(b, step, a.get("document").unwrap_or(&Value::Null)))
@@ -4459,6 +4480,14 @@ fn batch_run(
         }
         return preflight_refusal(refusal, steps, rollback, dry_run);
     }
+    // If the app declined the entire batch without running it, bind the tab now,
+    // before taking the first checkpoint for the step-by-step fallback.
+    if single_design
+        && !pin_before
+        && let Err(why) = b.pin_for_steps()
+    {
+        return BatchOutcome::err(Value::String(why));
+    }
     // From here the steps go one by one, so someone else can change the design between them.
     let start = if dry_checkpoint.is_none() && rollback {
         let (start, from) = Undo::begin(b, steps);
@@ -4470,7 +4499,7 @@ fn batch_run(
     // Every feature's error before the first step, to name the features the batch leaves failing.
     // (An app that runs the whole batch names them itself.) Not when a step opens, starts or
     // switches to another design: feature ids say nothing across designs.
-    let failures = (!steps.iter().any(changes_design)).then(|| crate::batch_report::Failures::read(b));
+    let failures = single_design.then(|| crate::batch_report::Failures::read(b));
     let mut results = Vec::with_capacity(steps.len());
     let mut rows = Vec::new();
     let clock = timing::Clock::start();
