@@ -231,6 +231,22 @@ fn a_stalled_motor_heats_and_a_rest_brings_it_within_its_continuous_current() {
     near(&a["overloads"][0]["required"], 3.0, 1e-9);
 }
 
+/// At 100 rad/s for 0.1 s these torques return 10·T − 20·T² joules after winding loss.
+#[test]
+fn the_regeneration_warning_keeps_small_returned_energies_visible() {
+    let mut s = rotors("revolute", 1);
+    for (torque, shown) in [(0.4, "0.8000 J"), (1.839e-6, "18.39 µJ"), (1e-10, "1.000e-9 J")] {
+        let params = json!({
+            "simulation": spinning(0.1, &[json!(-torque)]),
+            "axes": [axis(1)], "supply": {"voltage": 24, "accepts_regeneration": false}
+        });
+        let r = run(&mut s, CMD, params);
+        let expected = 10.0 * torque - 20.0 * torque * torque;
+        near(&r["supply"]["rejected_j"], expected, expected * 1e-5);
+        assert!(text(&r["warnings"]).contains(shown), "{}", r["warnings"]);
+    }
+}
+
 /// A shaft held back with 0.4 N·m at 100 rad/s gives 40 W; 32 W heat the winding and 8 W come back.
 /// They go into a supply that takes them, else to the axis that needs them, else nowhere.
 #[test]
@@ -246,6 +262,7 @@ fn braking_energy_goes_to_another_axis_or_a_supply_that_takes_it() {
     near(&r["supply"]["returned_j"], 0.8, 1e-8);
     near(&r["supply"]["peak_current_a"]["value"], -8.0 / 24.0, 1e-8);
     assert_eq!(r["supply"]["regeneration"], json!([]));
+    assert!(!text(&r["warnings"]).contains("braking resistor"));
 
     let r = run(&mut s, CMD, one(json!({"voltage": 24, "accepts_regeneration": false})));
     near(&r["supply"]["rejected_j"], 0.8, 1e-8);

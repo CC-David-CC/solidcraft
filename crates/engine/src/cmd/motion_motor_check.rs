@@ -529,8 +529,17 @@ fn supply_result(supply: &Supply, times: &[f64], states: &[Vec<State>], duty_per
         );
     }
     if supply.accepts == Some(false) && !regeneration.is_empty() {
+        // A small motor can return only a few microjoules. Never report nonzero
+        // rejected energy as zero in the warning alongside the value in rejected_j.
+        let energy = if rejected >= 0.001 {
+            format!("{rejected:.4} J")
+        } else if rejected >= 1e-8 {
+            format!("{:.2} µJ", rejected * 1e6)
+        } else {
+            format!("{rejected:.3e} J")
+        };
         notes.warnings.push(format!(
-            "the axes return {rejected:.4} J that no axis uses and the supply doesn't take: a braking resistor or a capacitor has to, or the supply's voltage rises"
+            "the axes return {energy} that no other axis uses and the supply cannot absorb. Without another path such as a braking resistor or capacitor, the supply voltage rises"
         ));
     }
     let rms_current = motor::rms(times, sums.iter().map(|s| s.current), duty_period);
