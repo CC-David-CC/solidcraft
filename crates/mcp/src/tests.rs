@@ -129,6 +129,9 @@ fn a_headless_path_host_is_only_requested_by_a_gpu_job() {
     let mut run = |command: &str, params: Value| h.call("engine.execute", json!({"command":command,"params":params}));
     run("solid.box", json!({"width":2,"length":4,"height":3})).unwrap();
     run("render.settings.set", json!({"name":"A","set":gpu})).unwrap();
+    // The batch needs Penumbra. An unavailable native path tracer must not mask that error.
+    let error = run("render.batch", json!({"saved_settings":true})).unwrap_err();
+    assert!(error.contains("Wavefront V2"), "{error}");
     run("render.settings.set", json!({"name":"B","set":cpu})).unwrap();
     run("render.backends", json!({})).unwrap();
     run("render.preflight", json!({"setup":"B"})).unwrap();

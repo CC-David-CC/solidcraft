@@ -683,7 +683,8 @@ impl crate::Session {
         }
         let setups = &self.doc.render.setups;
         let request = if batch {
-            if setups.is_empty() {
+            // Per-shot settings select Penumbra (Wavefront V2), even for a saved gpu_path job.
+            if setups.is_empty() || params.get("saved_settings").and_then(|v| v.as_bool()) == Some(true) {
                 return false;
             }
             params.get("request").unwrap_or(&serde_json::Value::Null)
